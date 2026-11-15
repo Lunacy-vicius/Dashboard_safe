@@ -1,27 +1,112 @@
-import pandas as pd
 import streamlit as st
+
+from core.profile_statistics import (
+    align_temperatures,
+    descriptive_statistics,
+    reference_differences,
+    thermal_fluctuation,
+)
+
+
+def _show_table(table, label, name):
+    st.dataframe(table, use_container_width=True, hide_index=True)
+    st.download_button(label, table.to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"{name}.csv", mime="text/csv", key=name)
+
+
+def _render_thermal(temperatures, sensor_summary):
+    st.markdown("#### Fluctuación térmica")
+    fluctuation = thermal_fluctuation(sensor_summary)
+    _show_table(fluctuation, "Descargar fluctuación por sensor", "fluctuacion_termica")
+    st.caption(
+        "Pico a pico = máximo − mínimo en cada sensor. 2S es la semiamplitud de ±2S. "
+        "La u temporal divide el desvío máximo respecto a la media entre √3 "
+        "y supone una distribución rectangular. Con menos de dos lecturas no se informa fluctuación."
+    )
+
+    st.markdown("#### Gradiente térmico")
+    sensors = sensor_summary["Sensor"].tolist()
+    if len(sensors) < 2:
+        st.info("El gradiente requiere por lo menos dos sensores de temperatura.")
+        return
+    mode = st.radio("Coincidencia de lecturas", ["Fecha y hora exactas", "Mismo minuto con tolerancia"],
+                    horizontal=True, key="stats_alignment")
+    tolerance = 0
+    if mode == "Mismo minuto con tolerancia":
+        tolerance = st.number_input("Diferencia máxima entre relojes (s)", 1, 59, 5,
+                                    key="stats_alignment_tolerance")
+        st.caption("Usa esta opción cuando los equipos midieron juntos y sabes que sus relojes tienen un desfase.")
+    try:
+        complete, skew, candidate_count = align_temperatures(temperatures, tolerance)
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+
+    st.caption(
+        f"Instantes comparables: {len(complete):,} de {candidate_count:,} con datos de los "
+        f"{len(sensors)} sensores y dentro de la tolerancia. Se conservan las marcas originales."
+    )
+    if complete.empty:
+        st.info("No hay instantes comparables para calcular el gradiente en esta ventana.")
+        return
+    if len(complete) < candidate_count:
+        st.warning("Los gradientes se calculan únicamente en los instantes comparables.")
+    if tolerance:
+        st.caption(f"Desfase máximo observado entre lecturas comparadas: {skew.max():g} s.")
+
+    means = complete.mean()
+    widest = complete.max(axis=1) - complete.min(axis=1)
+    instant = widest.idxmax()
+    peak = complete.loc[instant]
+    cols = st.columns(2)
+    cols[0].metric("Gradiente de medias", f"{means.max() - means.min():.3f} °C")
+    cols[0].caption(f"Medias mínima y máxima: {means.idxmin()} y {means.idxmax()}.")
+    cols[1].metric("Gradiente simultáneo máximo", f"{widest.max():.3f} °C")
+    cols[1].caption(f"{instant:%d/%m/%Y %H:%M:%S} · {peak.idxmin()} a {peak.idxmax()}.")
+    gradients = widest.rename("Gradiente simultáneo (°C)").reset_index()
+    gradients["Desfase entre relojes (s)"] = skew.to_numpy()
+    _show_table(gradients, "Descargar gradiente por instante", "gradiente_termico")
+
+    reference = st.selectbox(
+        "Sensor de referencia (opcional)", [None, *sensors],
+        format_func=lambda value: "Sin asignar" if value is None else str(value),
+        key="stats_reference_sensor",
+    )
+    if reference is not None:
+        table = reference_differences(complete, reference)
+        st.caption("Δ máximo = mayor diferencia absoluta con la referencia en los instantes comparables. "
+                   "La u espacial divide ese Δ entre √3 bajo hipótesis rectangular.")
+        _show_table(table, "Descargar diferencias frente a la referencia", "gradiente_referencia")
+    st.caption("Los límites de aceptación de fluctuación y gradiente se establecen en el protocolo del equipo.")
 
 
 def render(df_long, t_low, t_high, rh_low, rh_high):
-    st.subheader('Estadísticos')
+    st.subheader("Estadísticos")
     if df_long is None or df_long.empty:
-        st.info('Primero carga datos en Dataloggers.')
+        st.info("Primero carga datos en Dataloggers.")
         return
-    st.caption('Se usan las lecturas del filtro temporal aplicado en Dataloggers. S es la desviación estándar muestral (n−1).')
-    for variable, title, low, high in [('temp_C', 'Temperatura (°C)', t_low, t_high), ('rh_pct', 'Humedad relativa (%)', rh_low, rh_high)]:
-        x = df_long[df_long.variable.eq(variable)]
-        if x.empty:
+    st.caption(
+        "Se usan las lecturas del periodo seleccionado en Dataloggers. "
+        "σ usa N y describe la dispersión de las lecturas observadas. "
+        "S usa N−1 para conservar la comparación con Excel y calcular 2S. "
+        "S requiere al menos dos lecturas."
+    )
+    units = [("temp_C", "Temperatura (°C)", t_low, t_high),
+             ("rh_pct", "Humedad relativa (%)", rh_low, rh_high)]
+    temperatures = None
+    for variable, title, low, high in units:
+        readings = df_long.loc[df_long["variable"].eq(variable)].dropna(subset=["value"])
+        if readings.empty:
             continue
-        st.markdown(f'#### {title}')
-        def summarize(v):
-            return {'N': v.count(), 'Mínimo': v.min(), 'Máximo': v.max(), 'Promedio': v.mean(),
-                    'Mediana': v.median(), 'S': v.std(ddof=1), 'Rango': v.max()-v.min(),
-                    'Lecturas fuera': int((~v.between(low, high)).sum()),
-                    '% fuera': (~v.between(low, high)).mean()*100}
-        rows = [{'Sensor': sensor, **summarize(g.value)} for sensor, g in x.groupby('sensor')]
-        rows.append({'Sensor': 'Global (todas las lecturas)', **summarize(x.value)})
-        table = pd.DataFrame(rows)
-        st.dataframe(table, use_container_width=True)
-        st.download_button(f'Descargar estadísticos: {title}', table.to_csv(index=False).encode('utf-8-sig'),
-                           file_name=f'estadisticos_{variable}.csv', mime='text/csv', key='stats_'+variable)
-    st.caption('El promedio global se calcula con todas las lecturas; el porcentaje fuera de límites es por lecturas, no por tiempo. MKT permanece disponible en los resúmenes existentes.')
+        st.markdown(f"#### {title}")
+        table = descriptive_statistics(readings, low, high)
+        _show_table(table, f"Descargar estadísticos de {title.lower()}", f"estadisticos_{variable}")
+        if variable == "temp_C":
+            temperatures, temperature_summary = readings, table.iloc[:-1]
+    st.caption(
+        "El promedio y la desviación globales usan todas las lecturas individuales. "
+        "La desviación global incluye diferencias entre sensores y a lo largo del tiempo. "
+        "El porcentaje fuera de límites es por lecturas."
+    )
+    if temperatures is not None:
+        _render_thermal(temperatures, temperature_summary)

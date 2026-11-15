@@ -71,7 +71,7 @@ def normalize_measurements(df, default_sensor='sensor', *, time_col, temp_col=No
             if decimal == ',':
                 text = text.str.replace(',', '.', regex=False)
             val = pd.to_numeric(text, errors='coerce')
-        val = val.replace([np.inf, -np.inf], np.nan)
+        val = val.replace([np.inf, -np.inf], np.nan).astype(float)
         if variable == 'temp_C':
             if temp_unit == '°F':
                 val = (val - 32) * 5 / 9

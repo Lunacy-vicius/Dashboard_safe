@@ -6,6 +6,8 @@ from typing import Any
 
 import pandas as pd
 
+from core.huato import huato_header, read_huato
+
 
 # ---------------------------
 # Utilidades de archivo
@@ -38,6 +40,14 @@ def _bytes_io(uploaded_file) -> io.BytesIO:
         return io.BytesIO(f.read())
 
 
+def load_huato_export(uploaded_file):
+    """Return a parsed HUATO export, or None for a different format."""
+    if _ext(uploaded_file) != ".xls":
+        return None
+    data = _bytes_io(uploaded_file).getvalue()
+    return read_huato(data) if huato_header(data) is not None else None
+
+
 def list_tabs(uploaded_file) -> list[str]:
     """
     Devuelve nombres de hojas.
@@ -57,6 +67,8 @@ def list_tabs(uploaded_file) -> list[str]:
         return wb.sheetnames
 
     if ext == ".xls":
+        if huato_header(buf.getvalue()) is not None:
+            return ["Datos HUATO"]
         try:
             import xlrd  # type: ignore
         except Exception as e:
@@ -102,6 +114,9 @@ def read_tab(
         )
 
     if ext == ".xls":
+        if huato_header(buf.getvalue()) is not None:
+            frame, _ = read_huato(buf.getvalue())
+            return frame.head(nrows) if nrows is not None else frame
         return pd.read_excel(
             buf,
             sheet_name=sheet_name,

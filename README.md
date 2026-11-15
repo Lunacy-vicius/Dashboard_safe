@@ -35,11 +35,14 @@ Las fechas ambiguas usan día/mes por defecto; puedes especificar un formato exp
 Fecha y hora pueden estar juntas o en columnas separadas. Los seriales Excel se
 admiten mediante una opción explícita para el sistema de fechas 1900.
 
-Se procesa una columna de temperatura y una de HR por archivo. Para varios canales,
+Las exportaciones HUATO tabuladas con extensión `.xls` se reconocen por su
+cabecera y se importan con todos sus canales T1, T2, etc. Si diferentes equipos
+repiten nombres de canal, asigna un prefijo por instrumento en Dataloggers.
+Para el resto de formatos se procesa una columna de temperatura y una de HR por archivo. Para varios canales,
 exporta cada canal por separado o usa una tabla con identificador de sensor por fila.
 No se afirma compatibilidad validada con modelos TESTO/HUATO sin ensayar sus archivos
 reales. Los formatos propietarios y los falsos XLS (HTML/texto renombrado) no se
-convierten automáticamente: exporta a un formato admitido desde el fabricante.
+convierten automáticamente fuera del formato HUATO descrito: exporta a un formato admitido desde el fabricante.
 
 Formato estándar sugerido (HR es opcional):
 
@@ -56,9 +59,23 @@ inválidas requieren aceptación explícita de su exclusión; los duplicados y v
 físicamente imposibles bloquean el archivo. Revisa los errores: archivos rechazados
 no participan en los resultados, aunque otros archivos sí puedan procesarse.
 
-Estadísticos respeta el filtro temporal de Dataloggers. S utiliza n−1; el promedio
-global usa todas las lecturas. El porcentaje fuera de especificación es por lecturas,
-no una duración. La MKT existente asume lecturas con intervalos iguales.
+## Estadísticos, gradiente y fluctuación
+
+Se usa el periodo seleccionado en Dataloggers. El promedio y la desviación
+globales se calculan con todas las lecturas individuales de la variable. Se
+muestran σ (N) para describir la ventana observada y S (N−1) para comparar con
+Excel y obtener 2S. El porcentaje fuera de límites es por lecturas. La MKT de
+los resúmenes existentes asume lecturas con intervalos iguales.
+
+La fluctuación térmica se calcula por sensor. Incluye pico a pico, desvío
+máximo frente a su media y la semiamplitud 2S. El gradiente de medias y el
+máximo simultáneo usan los instantes con lecturas de todos los sensores.
+Se usa coincidencia exacta por defecto. Para relojes ligeramente desfasados,
+la opción de mismo minuto compara solo instantes cuyo desfase no supera
+la tolerancia indicada. No cambia las marcas de tiempo, no interpola ni
+promedia colisiones. Si eliges un sensor de referencia, se informa la mayor
+diferencia absoluta en los instantes comparables. Los términos rectangulares
+dividen la semiamplitud correspondiente entre √3 bajo esa hipótesis.
 
 ## Verificación
 
