@@ -12,8 +12,11 @@ import pandas as pd
 # ---------------------------
 
 def _ext(uploaded_file) -> str:
-    name = getattr(uploaded_file, "name", "")
+    name = getattr(uploaded_file, "name", str(uploaded_file))
     name = (name or "").lower().strip()
+    for suffix in (".csv", ".txt", ".tsv"):
+        if name.endswith(suffix):
+            return suffix
     if name.endswith(".xlsx"):
         return ".xlsx"
     if name.endswith(".xls"):
@@ -41,6 +44,9 @@ def list_tabs(uploaded_file) -> list[str]:
     """
     ext = _ext(uploaded_file)
     buf = _bytes_io(uploaded_file)
+
+    if ext in (".csv", ".txt", ".tsv"):
+        return ["Datos"]
 
     if ext == ".xlsx":
         try:
@@ -72,12 +78,18 @@ def read_tab(
     nrows: int | None = None,
     skiprows: int | list[int] | None = None,
     header: int | None = 0,
+    sep: str | None = None,
+    encoding: str = "utf-8-sig",
 ) -> pd.DataFrame:
     """
     Lee una hoja de Excel (.xls/.xlsx) de forma robusta.
     """
     ext = _ext(uploaded_file)
     buf = _bytes_io(uploaded_file)
+
+    if ext in (".csv", ".txt", ".tsv"):
+        return pd.read_csv(buf, sep=sep, engine="python", encoding=encoding,
+                           header=header, skiprows=skiprows, nrows=nrows)
 
     if ext == ".xlsx":
         return pd.read_excel(
@@ -172,58 +184,6 @@ def _find_col(df: pd.DataFrame, candidates: list[str]) -> str | None:
     return None
 
 
-def infer_and_normalize(df: pd.DataFrame, default_sensor: str = "sensor") -> tuple[pd.DataFrame, dict[str, Any]]:
-    """
-    Devuelve df_long con columnas:
-      timestamp, sensor, variable, value
-
-    Variables:
-      - temp_C
-      - rh_pct
-    """
-    meta: dict[str, Any] = {}
-
-    if df is None or df.empty:
-        return pd.DataFrame(columns=["timestamp", "sensor", "variable", "value"]), {"reason": "empty"}
-
-    # Limpieza básica: elimina columnas totalmente vacías
-    df2 = df.copy()
-    df2 = df2.dropna(axis=1, how="all")
-
-    time_col = _find_col(df2, _TIME_CANDIDATES)
-    temp_col = _find_col(df2, _TEMP_CANDIDATES)
-    rh_col = _find_col(df2, _RH_CANDIDATES)
-
-    meta["time_col"] = time_col
-    meta["temp_col"] = temp_col
-    meta["rh_col"] = rh_col
-
-    if time_col is None:
-        raise ValueError("No pude inferir la columna de tiempo (Tiempo/Fecha/Time).")
-
-    # Parseo tiempo: dayfirst=True por tu formato Dia/Mes/Año
-    ts = pd.to_datetime(df2[time_col], errors="coerce", dayfirst=True)
-
-    out_frames = []
-
-    if temp_col is not None:
-        v = pd.to_numeric(df2[temp_col], errors="coerce")
-        tmp = pd.DataFrame(
-            {"timestamp": ts, "sensor": default_sensor, "variable": "temp_C", "value": v}
-        )
-        out_frames.append(tmp)
-
-    if rh_col is not None:
-        v = pd.to_numeric(df2[rh_col], errors="coerce")
-        tmp = pd.DataFrame(
-            {"timestamp": ts, "sensor": default_sensor, "variable": "rh_pct", "value": v}
-        )
-        out_frames.append(tmp)
-
-    if not out_frames:
-        raise ValueError("No pude inferir columnas de temperatura ni humedad en la hoja de datos.")
-
-    df_long = pd.concat(out_frames, ignore_index=True)
-    df_long = df_long.dropna(subset=["timestamp", "value"]).sort_values("timestamp").reset_index(drop=True)
-
-    return df_long, meta
+def infer_and_normalize(df: pd.DataFrame, default_sensor: str = "sensor"):
+    from core.importing import normalize_measurements, suggest_columns
+    return normalize_measurements(df, default_sensor, **suggest_columns(df))

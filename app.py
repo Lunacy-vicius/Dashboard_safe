@@ -18,7 +18,9 @@ from core.conagua import (
     filter_summaries,
     monthly_climatology,
 )
-from core.io import infer_and_normalize, list_tabs, read_tab, read_lista_raw
+from core.io import list_tabs, read_tab
+from paginas.importacion import load_measurements
+from paginas.estadisticos import render as render_statistics
 from core.plots import heatmap_summary, plot_timeseries
 from core.reporting import compile_latex, render_template
 from core.stats import oos_intervals, sensor_summary
@@ -257,8 +259,8 @@ def plot_overlay_all(
 
 
 # ---------------- UI
-st.set_page_config(page_title="Dashboard Dataloggers + CONAGUA", layout="wide")
-st.title("Dashboard: Dataloggers (Temp/HR) + CONAGUA + Reporte PDF (LaTeX)")
+st.set_page_config(page_title="Perfiles térmicos", layout="wide")
+st.title("Perfiles térmicos")
 
 # Sidebar
 st.sidebar.header("Estilo y parámetros de aceptación")
@@ -280,7 +282,7 @@ t_high = st.sidebar.number_input("Temp alta (°C)", value=25.0)
 rh_low = st.sidebar.number_input("HR baja (%)", value=30.0)
 rh_high = st.sidebar.number_input("HR alta (%)", value=65.0)
 
-tab1, tab2, tab3, tab4 = st.tabs(["1) Dataloggers", "2) Dashboard", "3) CONAGUA (SMN mensual)", "4) Reporte PDF"])
+tab1, tab2, tab_stats, tab3, tab4 = st.tabs(["1) Dataloggers", "2) Dashboard", "3) Estadísticos", "4) CONAGUA (SMN mensual)", "5) Reporte PDF"])
 
 
 # ==========================
@@ -290,10 +292,14 @@ with tab1:
     st.subheader("Carga, visualización de pestañas y análisis automático")
 
     files = st.file_uploader(
-        "Sube archivos Excel (.xls/.xlsx) del datalogger",
-        type=["xls", "xlsx"],
+        "Sube exportaciones del datalogger (.xls/.xlsx/.csv/.txt/.tsv)",
+        type=["xls", "xlsx", "csv", "txt", "tsv"],
         accept_multiple_files=True,
     )
+
+    # Rebuild data on every run; never retain results of removed or failed uploads.
+    for data_key in ("df_long", "df_long_raw", "heatmap_png", "timeseries_png"):
+        st.session_state.pop(data_key, None)
 
     if not files:
         st.info("Sube al menos un archivo para empezar.")
@@ -354,47 +360,14 @@ with tab1:
                 else:
                     st.caption("No se detectaron imágenes embebidas en esa hoja (o el archivo no es .xlsx).")
 
-        # ------------------------------------------------------------
-        # 2) Hoja de datos para análisis (FIJA: 'Lista')
-        #    * Si 'Lista' trae resumen arriba, leemos crudos desde fila 35.
-        # ------------------------------------------------------------
-        st.markdown("### Hoja de DATOS para análisis (por archivo)")
-        st.caption("Se usa la hoja 'Lista'. Si trae resumen arriba, se toman crudos desde la fila 35.")
-
-        df_long_list: list[pd.DataFrame] = []
-        meta_rows: list[dict] = []
-
-        for f in files:
-            try:
-                sheets = list_tabs(f)
-            except Exception as e:
-                st.error(f"{f.name}: no pude listar pestañas: {e}")
-                continue
-
-            if "Lista" not in sheets:
-                st.error(f"{f.name}: no encontré la hoja 'Lista'. Se omitirá este archivo.")
-                continue
-
-            with st.expander(f"Archivo: {f.name}", expanded=False):
-                st.write("Hoja usada como datos:", "Lista")
-                try:
-                    quick = read_tab(f, "Lista", nrows=30)
-                    st.dataframe(quick, use_container_width=True)
-                except Exception as e:
-                    st.warning(f"No pude previsualizar 'Lista': {e}")
-
-            try:
-                # Lee crudos desde fila 35 (fallback dentro de read_lista_raw)
-                df_data = read_lista_raw(f, start_row_excel=35, nrows=None)
-
-                df_long_i, meta = infer_and_normalize(df_data, default_sensor=f.name)
-                if not df_long_i.empty:
-                    df_long_list.append(df_long_i)
-                    meta_rows.append({"archivo": f.name, "hoja": "Lista", **meta})
-                else:
-                    st.warning(f"{f.name}: normalización devolvió 0 filas útiles.")
-            except Exception as e:
-                st.error(f"{f.name}: no pude normalizar automáticamente: {e}")
+        st.markdown("### Estandarización de datos")
+        st.caption("Confirma columnas, fechas y unidades en cada exportación. La compatibilidad depende del formato exportado, no solo de la marca.")
+        df_long_list, meta_rows = load_measurements(files)
+        if df_long_list:
+            combined = pd.concat(df_long_list, ignore_index=True)
+            if combined.duplicated(["timestamp", "sensor", "variable"]).any():
+                st.error("Hay lecturas repetidas entre archivos para el mismo sensor, variable y fecha. Revisa identificadores y archivos solapados.")
+                df_long_list = []
 
         if not df_long_list:
             st.error("No se pudo normalizar ningún archivo. Sin datos no hay gráficas.")
@@ -404,6 +377,9 @@ with tab1:
             # ------------------------------------------------------------
             df_long_raw = pd.concat(df_long_list, ignore_index=True)
             st.session_state["df_long_raw"] = df_long_raw.copy()
+            st.download_button("Descargar datos estandarizados (sin filtro)",
+                               df_long_raw.pivot(index=["timestamp", "sensor"], columns="variable", values="value").reset_index().rename(columns={"temp_C": "Temperatura °C", "rh_pct": "Humedad %HR"}).to_csv(index=False).encode("utf-8-sig"),
+                               "datos_estandarizados.csv", "text/csv")
 
             st.markdown("### Filtro por tiempo (inicio real del perfil)")
             st.caption("Se aplica a todos los sensores. Los segundos se ignoran (redondeo a minuto).")
@@ -806,8 +782,11 @@ with tab2:
                     st.info("No hay datos de Humedad en los archivos cargados.")
 
 # ==========================
-# TAB 3: CONAGUA (SMN mensual)
+# TAB 4: CONAGUA (SMN mensual)
 # ==========================
+with tab_stats:
+    render_statistics(st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high)
+
 with tab3:
     st.subheader("SMN/CONAGUA — Resúmenes mensuales por Entidad Federativa")
 
