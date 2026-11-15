@@ -54,6 +54,7 @@ def _render_thermal(temperatures, sensor_summary):
     if tolerance:
         st.caption(f"Desfase máximo observado entre lecturas comparadas: {skew.max():g} s.")
 
+    complete = complete.reindex(columns=sensors)
     means = complete.mean()
     widest = complete.max(axis=1) - complete.min(axis=1)
     instant = widest.idxmax()
@@ -80,7 +81,7 @@ def _render_thermal(temperatures, sensor_summary):
     st.caption("Los límites de aceptación de fluctuación y gradiente se establecen en el protocolo del equipo.")
 
 
-def render(df_long, t_low, t_high, rh_low, rh_high):
+def render(df_long, t_low, t_high, rh_low, rh_high, *, positions=None):
     st.subheader("Estadísticos")
     if df_long is None or df_long.empty:
         st.info("Primero carga datos en Dataloggers.")
@@ -99,7 +100,7 @@ def render(df_long, t_low, t_high, rh_low, rh_high):
         if readings.empty:
             continue
         st.markdown(f"#### {title}")
-        table = descriptive_statistics(readings, low, high)
+        table = descriptive_statistics(readings, low, high, positions=positions)
         _show_table(table, f"Descargar estadísticos de {title.lower()}", f"estadisticos_{variable}")
         if variable == "temp_C":
             temperatures, temperature_summary = readings, table.iloc[:-1]

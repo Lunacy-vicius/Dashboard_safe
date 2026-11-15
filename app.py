@@ -4,9 +4,7 @@ import datetime as dt
 import io
 from pathlib import Path
 
-import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
-import matplotlib.ticker as ticker
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -21,9 +19,17 @@ from core.conagua import (
 from core.io import list_tabs, read_tab
 from paginas.importacion import load_measurements
 from paginas.estadisticos import render as render_statistics
-from core.plots import heatmap_summary, plot_timeseries
+from core.plots import (
+    add_acceptance_limits,
+    format_time_axis,
+    heatmap_summary,
+    layout_profile_figure,
+    plot_timeseries,
+)
 from core.reporting import compile_latex, render_template
+from core.sensor_order import ordered_sensors
 from core.stats import oos_intervals, sensor_summary
+from paginas.orden_sensores import edit_positions, sensor_multiselect
 
 # Imágenes embebidas (opcional)
 try:
@@ -47,9 +53,9 @@ VAR_LABEL = {"temp_C": "Temperatura", "rh_pct": "%HR"}
 def _ylabel_from_variable(variable: str) -> str:
     v = (variable or "").strip().lower()
     if v == "temp_c":
-        return "Temperatura °C"
+        return "Temperatura (°C)"
     if v == "rh_pct":
-        return "%HR"
+        return "Humedad relativa (%HR)"
     if v == "tmin_c":
         return "Temp mínima °C"
     if v == "tmean_c":
@@ -97,61 +103,6 @@ def apply_profile_time_filter(
 
     x = x.drop(columns=["ts_min"], errors="ignore").reset_index(drop=True)
     return x
-
-
-def _date_fmt_for_span(tmin: pd.Timestamp, tmax: pd.Timestamp) -> str:
-    if pd.isna(tmin) or pd.isna(tmax):
-        return "%d-%m-%Y %H:%M"
-    span = (tmax - tmin)
-    if span >= pd.Timedelta(days=10):
-        return "%d-%m-%Y"
-    return "%d-%m-%Y %H:%M"
-
-
-def _format_time_axis(ax, fig, tmin: pd.Timestamp, tmax: pd.Timestamp) -> None:
-    locator = mdates.AutoDateLocator(minticks=10, maxticks=22)
-    ax.xaxis.set_major_locator(locator)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter(_date_fmt_for_span(tmin, tmax)))
-    for lbl in ax.get_xticklabels():
-        lbl.set_rotation(90)
-        lbl.set_ha("center")
-        lbl.set_va("top")
-    fig.subplots_adjust(bottom=0.30)
-
-
-def _nice_step(data_range: float) -> float:
-    if data_range <= 0.0 or not np.isfinite(data_range):
-        return 1.0
-    if data_range <= 10:
-        return 1.0
-    if data_range <= 20:
-        return 2.0
-    if data_range <= 50:
-        return 5.0
-    return 10.0
-
-
-def _apply_y_limits_data_only(ax, y_min: float, y_max: float) -> tuple[float, float]:
-    if not (np.isfinite(y_min) and np.isfinite(y_max)):
-        return ax.get_ylim()
-    if y_max == y_min:
-        pad = 0.5
-    else:
-        pad = max((y_max - y_min) * 0.10, 0.5)
-    y0 = y_min - pad
-    y1 = y_max + pad
-    ax.set_ylim(y0, y1)
-    return float(y0), float(y1)
-
-
-def _set_y_ticks(ax, y0: float, y1: float) -> None:
-    rng = float(y1 - y0)
-    step = _nice_step(rng)
-    start = np.floor(y0 / step) * step
-    end = np.ceil(y1 / step) * step
-    ticks = np.arange(start, end + step * 0.5, step)
-    ax.set_yticks(ticks)
-    ax.yaxis.set_major_formatter(ticker.FormatStrFormatter("%.1f"))
 
 
 def _any_oos_intervals_union(
@@ -209,6 +160,8 @@ def plot_overlay_all(
     shade_any_oos: bool = True,
     title: str | None = None,
     figsize=(10.4, 3.8),
+    *,
+    shade_outside: bool = True,
 ):
     x = df_long[(df_long["variable"] == variable) & (df_long["sensor"].isin(sensors))].copy()
     x["timestamp"] = pd.to_datetime(x["timestamp"], errors="coerce", dayfirst=True)
@@ -220,7 +173,7 @@ def plot_overlay_all(
     if shade_any_oos and (low is not None or high is not None) and not x.empty:
         intervals = _any_oos_intervals_union(x, sensors, variable, low, high, freq="1min")
         for s, e in intervals:
-            ax.axvspan(s, e, alpha=0.20)
+            ax.axvspan(s, e, facecolor="#bd8835", alpha=0.18, zorder=1)
 
     for s in sensors:
         xs = x[x["sensor"] == s][["timestamp", "value"]]
@@ -228,33 +181,16 @@ def plot_overlay_all(
             continue
         ax.plot(xs["timestamp"], xs["value"], label=str(s), linewidth=0.8)
 
-    if not x.empty:
-        y0, y1 = _apply_y_limits_data_only(ax, float(x["value"].min()), float(x["value"].max()))
-        _set_y_ticks(ax, y0, y1)
-    else:
-        y0, y1 = ax.get_ylim()
-
-    # límites solo si son visibles (evita deformar escala)
-    if low is not None and (y0 <= float(low) <= y1):
-        ax.axhline(y=float(low), color="red", linestyle="--", linewidth=1.5, label=f"Límite bajo {low:g}")
-    if high is not None and (y0 <= float(high) <= y1):
-        ax.axhline(y=float(high), color="red", linestyle="--", linewidth=1.5, label=f"Límite alto {high:g}")
-
-    ax.set_xlabel("Tiempo")
+    add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside)
+    ax.set_xlabel("Fecha y hora")
     ax.set_ylabel(_ylabel_from_variable(variable))
     ax.set_title(title or f"Overlay — {variable}", fontsize=12.5)
     ax.grid(True, alpha=0.35)
 
     tmin = x["timestamp"].min() if not x.empty else pd.NaT
     tmax = x["timestamp"].max() if not x.empty else pd.NaT
-    _format_time_axis(ax, fig, tmin, tmax)
-
-    if len(sensors) <= 24:
-        ax.legend(ncol=4, fontsize=7.0, loc="upper right")
-    else:
-        ax.legend([], [], frameon=False)
-
-    fig.tight_layout()
+    format_time_axis(ax, tmin, tmax)
+    layout_profile_figure(fig, ax)
     return fig
 
 
@@ -281,6 +217,42 @@ t_low = st.sidebar.number_input("Temp baja (°C)", value=18.0)
 t_high = st.sidebar.number_input("Temp alta (°C)", value=25.0)
 rh_low = st.sidebar.number_input("HR baja (%)", value=30.0)
 rh_high = st.sidebar.number_input("HR alta (%)", value=65.0)
+shade_acceptance = st.sidebar.checkbox(
+    "Sombrear zonas fuera de límites",
+    value=True,
+    help="Colorea las franjas por debajo y por encima de los límites de aceptación.",
+)
+if t_low >= t_high or rh_low >= rh_high:
+    st.sidebar.warning("El límite bajo debe ser menor que el límite alto.")
+
+
+def apply_chart_title():
+    value = st.session_state["custom_chart_title"].strip()
+    st.session_state["chart_title_mode"] = "Personalizado" if value else "Sin título"
+
+
+chart_title_mode = st.sidebar.selectbox(
+    "Título de las gráficas",
+    ["Predeterminado", "Personalizado", "Sin título"],
+    key="chart_title_mode",
+    help="Se aplica a las gráficas y mapas de calor de la app, los PNG y las imágenes del PDF.",
+)
+custom_chart_title = st.sidebar.text_input(
+    "Escribe el título",
+    placeholder="Ej. Perfil térmico del ultracongelador",
+    help="Pulsa Enter para aplicar el texto. Si lo borras, la gráfica queda sin título.",
+    key="custom_chart_title",
+    on_change=apply_chart_title,
+)
+
+
+def chart_title(default: str) -> str:
+    if chart_title_mode == "Predeterminado":
+        return default
+    if chart_title_mode == "Personalizado" and custom_chart_title.strip():
+        return custom_chart_title.strip()
+    # A space reserves the title area and bypasses the plot functions' default text.
+    return " "
 
 tab1, tab2, tab_stats, tab3, tab4 = st.tabs(["1) Dataloggers", "2) Dashboard", "3) Estadísticos", "4) CONAGUA (SMN mensual)", "5) Reporte PDF"])
 
@@ -288,11 +260,13 @@ tab1, tab2, tab_stats, tab3, tab4 = st.tabs(["1) Dataloggers", "2) Dashboard", "
 # ==========================
 # TAB 1: Dataloggers
 # ==========================
+sensor_positions: dict[str, int] = {}
+
 with tab1:
-    st.subheader("Carga, visualización de pestañas y análisis automático")
+    st.subheader("Carga automática de dataloggers")
 
     files = st.file_uploader(
-        "Sube exportaciones del datalogger (.xls/.xlsx/.csv/.txt/.tsv)",
+        "Sube tus archivos HUATO o Elitech",
         type=["xls", "xlsx", "csv", "txt", "tsv"],
         accept_multiple_files=True,
     )
@@ -304,64 +278,60 @@ with tab1:
     if not files:
         st.info("Sube al menos un archivo para empezar.")
     else:
-        # ------------------------------------------------------------
-        # 1) Visualización de pestañas (por archivo) + imágenes embebidas
-        # ------------------------------------------------------------
-        st.markdown("### Visualización de pestañas (por archivo)")
-        file_names = [f.name for f in files]
-        file_sel = st.selectbox("Archivo a visualizar", file_names, key="tab1_file_sel")
-        fobj = next(f for f in files if f.name == file_sel)
-
-        try:
-            tabs = list_tabs(fobj)
-        except Exception as e:
-            st.error(f"No pude listar pestañas en {fobj.name}: {e}")
-            tabs = []
-
-        if tabs:
-            default_tab_idx = tabs.index("Lista") if "Lista" in tabs else 0
-            tab_sel = st.selectbox("Pestaña a visualizar", tabs, index=default_tab_idx, key="tab1_sheet_sel")
+        with st.expander("Vista previa del archivo original"):
+            file_names = [f.name for f in files]
+            file_sel = st.selectbox("Archivo a visualizar", file_names, key="tab1_file_sel")
+            fobj = next(f for f in files if f.name == file_sel)
 
             try:
-                df_preview = read_tab(fobj, tab_sel, nrows=120)
-            except Exception:
-                df_preview = None
+                tabs = list_tabs(fobj)
+            except Exception as e:
+                st.error(f"No pude listar pestañas en {fobj.name}: {e}")
+                tabs = []
 
-            if isinstance(df_preview, pd.DataFrame) and not df_preview.empty:
-                st.dataframe(df_preview, use_container_width=True)
-            else:
-                st.info("Esta pestaña no parece contener tabla (puede ser gráfico/imagen embebida).")
+            if tabs:
+                default_tab_idx = tabs.index("Lista") if "Lista" in tabs else 0
+                tab_sel = st.selectbox("Pestaña a visualizar", tabs, index=default_tab_idx, key="tab1_sheet_sel")
 
-            # Imágenes embebidas + descarga (si aplica)
-            if extract_images_from_sheet_xlsx is not None:
                 try:
-                    imgs = extract_images_from_sheet_xlsx(fobj, tab_sel)
+                    df_preview = read_tab(fobj, tab_sel, nrows=120)
                 except Exception:
-                    imgs = []
+                    df_preview = None
 
-                if imgs:
-                    st.markdown("#### Imágenes embebidas detectadas")
-                    for i, im in enumerate(imgs, start=1):
-                        st.image(im, caption=f"{tab_sel} — Imagen {i}", use_container_width=True)
-
-                        if PILImage is not None:
-                            st.download_button(
-                                label="Descargar imagen embebida (PNG, 300 dpi)",
-                                data=_pil_to_png_bytes(im, dpi=300),
-                                file_name=f"{Path(fobj.name).stem}_{tab_sel}_img{i}_300dpi.png",
-                                mime="image/png",
-                                key=f"dl_embed::{fobj.name}::{tab_sel}::{i}",
-                            )
-                        else:
-                            st.warning(
-                                "Para descargar imágenes embebidas instala Pillow: "
-                                "conda install -c conda-forge pillow"
-                            )
+                if isinstance(df_preview, pd.DataFrame) and not df_preview.empty:
+                    st.dataframe(df_preview, use_container_width=True)
                 else:
-                    st.caption("No se detectaron imágenes embebidas en esa hoja (o el archivo no es .xlsx).")
+                    st.info("Esta pestaña no parece contener tabla (puede ser gráfico/imagen embebida).")
 
-        st.markdown("### Estandarización de datos")
-        st.caption("Confirma columnas, fechas y unidades en cada exportación. La compatibilidad depende del formato exportado, no solo de la marca.")
+                # Imágenes embebidas + descarga (si aplica)
+                if extract_images_from_sheet_xlsx is not None:
+                    try:
+                        imgs = extract_images_from_sheet_xlsx(fobj, tab_sel)
+                    except Exception:
+                        imgs = []
+
+                    if imgs:
+                        st.markdown("#### Imágenes embebidas detectadas")
+                        for i, im in enumerate(imgs, start=1):
+                            st.image(im, caption=f"{tab_sel} — Imagen {i}", use_container_width=True)
+
+                            if PILImage is not None:
+                                st.download_button(
+                                    label="Descargar imagen embebida (PNG, 300 dpi)",
+                                    data=_pil_to_png_bytes(im, dpi=300),
+                                    file_name=f"{Path(fobj.name).stem}_{tab_sel}_img{i}_300dpi.png",
+                                    mime="image/png",
+                                    key=f"dl_embed::{fobj.name}::{tab_sel}::{i}",
+                                )
+                            else:
+                                st.warning(
+                                    "Para descargar imágenes embebidas instala Pillow: "
+                                    "conda install -c conda-forge pillow"
+                                )
+                    else:
+                        st.caption("No se detectaron imágenes embebidas en esa hoja (o el archivo no es .xlsx).")
+
+        st.markdown("### Archivos cargados")
         df_long_list, meta_rows = load_measurements(files)
         if df_long_list:
             combined = pd.concat(df_long_list, ignore_index=True)
@@ -370,116 +340,81 @@ with tab1:
                 df_long_list = []
 
         if not df_long_list:
-            st.error("No se pudo normalizar ningún archivo. Sin datos no hay gráficas.")
+            st.info("Aún no hay archivos listos para graficar. Revisa el estado de la carga.")
         else:
             # ------------------------------------------------------------
             # 3) Consolidación RAW + filtro global por tiempo (inicio/fin)
             # ------------------------------------------------------------
             df_long_raw = pd.concat(df_long_list, ignore_index=True)
+            if len(df_long_list) < len(files):
+                st.warning(f"Perfil parcial: {len(df_long_list)} de {len(files)} archivos incluidos.")
+            upload_set = tuple((getattr(file, "file_id", None), file.name) for file in files)
+            if st.session_state.get("profile_upload_set") != upload_set:
+                st.session_state.pop("perfil_fechas", None)
+                st.session_state.pop("sensor_positions", None)
+                version = st.session_state.get("sensor_positions_editor_version", 0)
+                st.session_state["sensor_positions_editor_version"] = version + 1
+                st.session_state["profile_upload_set"] = upload_set
             st.session_state["df_long_raw"] = df_long_raw.copy()
-            st.download_button("Descargar datos estandarizados (sin filtro)",
-                               df_long_raw.pivot(index=["timestamp", "sensor"], columns="variable", values="value").reset_index().rename(columns={"temp_C": "Temperatura °C", "rh_pct": "Humedad %HR"}).to_csv(index=False).encode("utf-8-sig"),
-                               "datos_estandarizados.csv", "text/csv")
 
-            st.markdown("### Filtro por tiempo (inicio real del perfil)")
-            st.caption("Se aplica a todos los sensores. Los segundos se ignoran (redondeo a minuto).")
+            tmin = df_long_raw["timestamp"].min().floor("min")
+            tmax = df_long_raw["timestamp"].max().floor("min")
+            active_start, active_end = st.session_state.get("perfil_fechas", (tmin, tmax))
+            st.markdown("### Periodo del perfil")
+            with st.form("profile_filter"):
+                start_col, end_col = st.columns(2)
+                with start_col:
+                    start_date = st.date_input("Fecha inicial", value=active_start.date())
+                    start_time = st.time_input("Hora inicial", value=active_start.time(), step=60)
+                with end_col:
+                    end_date = st.date_input("Fecha final", value=active_end.date())
+                    end_time = st.time_input("Hora final", value=active_end.time(), step=60)
+                st.caption("El filtro incluye los minutos de inicio y fin y se aplica a todos los canales.")
+                apply_filter = st.form_submit_button("Aplicar filtro", type="primary")
+                reset_filter = st.form_submit_button("Usar todo el periodo")
 
-            _tmp = df_long_raw.copy()
-            _tmp["timestamp"] = pd.to_datetime(_tmp["timestamp"], errors="coerce", dayfirst=True)
-            _tmp = _tmp.dropna(subset=["timestamp"])
-            tmin = _tmp["timestamp"].min() if not _tmp.empty else None
-            tmax = _tmp["timestamp"].max() if not _tmp.empty else None
-
-            if tmin is not None and tmax is not None:
-                st.info(
-                    f"Rango detectado: {tmin.strftime('%d-%m-%Y %H:%M:%S')}  a  "
-                    f"{tmax.strftime('%d-%m-%Y %H:%M:%S')}"
-                )
-
-            active = st.session_state.get("time_filter_active", False)
-            active_start = st.session_state.get("profile_start_dt", None)
-            active_end = st.session_state.get("profile_end_dt", None)
-
-            def _to_dt_floor(x: pd.Timestamp | None) -> dt.datetime:
-                if x is None or pd.isna(x):
-                    return dt.datetime.combine(dt.date.today(), dt.time(0, 0))
-                return x.to_pydatetime().replace(second=0, microsecond=0)
-
-            start_default = active_start if isinstance(active_start, dt.datetime) else _to_dt_floor(tmin)
-            end_default = active_end if isinstance(active_end, dt.datetime) else _to_dt_floor(tmax)
-
-            c1, c2 = st.columns(2)
-            with c1:
-                start_date = st.date_input("Fecha inicio", value=start_default.date(), key="profile_start_date")
-            with c2:
-                start_time = st.time_input("Hora inicio (HH:MM)", value=start_default.time(), key="profile_start_time")
-
-            c3, c4 = st.columns(2)
-            with c3:
-                end_date = st.date_input("Fecha fin", value=end_default.date(), key="profile_end_date")
-            with c4:
-                end_time = st.time_input("Hora fin (HH:MM)", value=end_default.time(), key="profile_end_time")
-
-            start_dt = dt.datetime.combine(start_date, start_time).replace(second=0, microsecond=0)
-            end_dt = dt.datetime.combine(end_date, end_time).replace(second=0, microsecond=0)
-
-            b1, b2 = st.columns([1, 1])
-            with b1:
-                do_reset = st.button("Restablecer filtro", key="reset_time_filter_btn")
-            with b2:
-                do_apply = st.button("Aplicar ahora", key="apply_time_filter_btn")
-
-            if active and isinstance(active_start, dt.datetime) and isinstance(active_end, dt.datetime):
-                st.success(
-                    f"Filtro activo: {active_start.strftime('%d-%m-%Y %H:%M')}  a  {active_end.strftime('%d-%m-%Y %H:%M')}"
-                )
-            else:
-                st.caption("Filtro inactivo: se usan todos los datos.")
-
-            if do_reset:
-                st.session_state["time_filter_active"] = False
-                st.session_state.pop("profile_start_dt", None)
-                st.session_state.pop("profile_end_dt", None)
-                st.session_state["df_long"] = st.session_state["df_long_raw"].copy()
-                st.success("Filtro restablecido. Se usan todos los datos.")
-
-            elif do_apply:
-                if end_dt < start_dt:
-                    st.error("La fecha/hora fin no puede ser anterior a la fecha/hora inicio.")
-                    st.session_state["df_long"] = st.session_state["df_long_raw"].copy()
-                    st.session_state["time_filter_active"] = False
-                    st.session_state.pop("profile_start_dt", None)
-                    st.session_state.pop("profile_end_dt", None)
+            if reset_filter:
+                active_start, active_end = tmin, tmax
+                st.session_state.pop("perfil_fechas", None)
+                st.rerun()
+            elif apply_filter:
+                start = pd.Timestamp(dt.datetime.combine(start_date, start_time))
+                end = pd.Timestamp(dt.datetime.combine(end_date, end_time))
+                if start > end:
+                    st.warning("La fecha final debe ser igual o posterior a la inicial.")
+                elif apply_profile_time_filter(df_long_raw, start, end).empty:
+                    st.warning("Ese intervalo no contiene lecturas. Revisa las fechas y horas.")
                 else:
-                    st.session_state["profile_start_dt"] = start_dt
-                    st.session_state["profile_end_dt"] = end_dt
-                    st.session_state["time_filter_active"] = True
+                    active_start, active_end = start, end
+                    st.session_state["perfil_fechas"] = (start, end)
 
-                    filtered = apply_profile_time_filter(st.session_state["df_long_raw"], start_dt, end_dt)
-                    st.session_state["df_long"] = filtered
-                    st.success(
-                        f"Filtro aplicado. Filas: {len(filtered):,} (antes: {len(st.session_state['df_long_raw']):,})."
-                    )
+            df_long = apply_profile_time_filter(df_long_raw, active_start, active_end)
+            st.session_state["df_long"] = df_long
+            st.caption(f"Periodo analizado: {active_start:%d/%m/%Y %H:%M} a {active_end:%d/%m/%Y %H:%M} · {len(df_long):,} lecturas.")
 
-            else:
-                # mantener estado actual (si había filtro activo, re-aplicarlo; si no, raw)
-                if (
-                    st.session_state.get("time_filter_active", False)
-                    and isinstance(active_start, dt.datetime)
-                    and isinstance(active_end, dt.datetime)
-                ):
-                    st.session_state["df_long"] = apply_profile_time_filter(
-                        st.session_state["df_long_raw"], active_start, active_end
-                    )
-                else:
-                    st.session_state["df_long"] = st.session_state["df_long_raw"].copy()
+            all_profile_sensors = ordered_sensors(df_long_raw["sensor"].unique())
+            sensor_positions = edit_positions(all_profile_sensors)
+            rank = {sensor: index for index, sensor in enumerate(
+                ordered_sensors(all_profile_sensors, sensor_positions),
+            )}
+            raw_table = df_long_raw.pivot(
+                index=["timestamp", "sensor"], columns="variable", values="value",
+            ).reset_index().rename(columns={"temp_C": "Temperatura °C", "rh_pct": "Humedad %HR"})
+            raw_table = raw_table.sort_values(
+                ["timestamp", "sensor"],
+                key=lambda column: column.map(rank) if column.name == "sensor" else column,
+            )
+            st.download_button(
+                "Descargar datos estandarizados (sin filtro)",
+                raw_table.to_csv(index=False).encode("utf-8-sig"),
+                "datos_estandarizados.csv", "text/csv",
+            )
 
-            df_long = st.session_state["df_long"]
 
             # ------------------------------------------------------------
             # 4) Diagnóstico + graficación por sensor (con descarga 300 dpi)
             # ------------------------------------------------------------
-            sensors = sorted(df_long["sensor"].unique())
+            sensors = ordered_sensors(df_long["sensor"].unique(), sensor_positions)
             variables = sorted(df_long["variable"].unique())
 
             st.markdown("### Diagnóstico breve")
@@ -488,8 +423,8 @@ with tab1:
             st.write("Variables:", ", ".join([VAR_LABEL.get(v, v) for v in variables]))
 
             if meta_rows:
-                st.caption("Auditoría (columnas inferidas):")
-                st.dataframe(pd.DataFrame(meta_rows), use_container_width=True)
+                with st.expander("Diagnóstico de importación"):
+                    st.dataframe(pd.DataFrame(meta_rows), use_container_width=True)
 
             if sensors and variables:
                 cA, cB = st.columns(2)
@@ -516,7 +451,8 @@ with tab1:
                     low=low,
                     high=high,
                     intervals=intervals,
-                    title="Serie de tiempo con excursiones (sombreado)",
+                    shade_outside=shade_acceptance,
+                    title=chart_title("Serie de tiempo con excursiones (sombreado)"),
                 )
                 st.pyplot(fig_ts, use_container_width=True)
                 st.download_button(
@@ -527,8 +463,8 @@ with tab1:
                     key="dl_tab1_ts",
                 )
 
-                summ = sensor_summary(df_long, var_sel, low=low, high=high)
-                fig_hm = heatmap_summary(summ, variable=var_sel, low=low, high=high, title="Heatmap resumen")
+                summ = sensor_summary(df_long, var_sel, low=low, high=high, positions=sensor_positions)
+                fig_hm = heatmap_summary(summ, variable=var_sel, low=low, high=high, title=chart_title("Heatmap resumen"))
                 st.pyplot(fig_hm, use_container_width=True)
                 st.download_button(
                     "Descargar heatmap (PNG, 300 dpi)",
@@ -552,7 +488,7 @@ with tab2:
     if df_long is None or df_long.empty:
         st.warning("Primero sube y procesa datos en TAB1 (Dataloggers).")
     else:
-        sensors_all = sorted(df_long["sensor"].unique().tolist())
+        sensors_all = ordered_sensors(df_long["sensor"].unique(), sensor_positions)
         variables = sorted(df_long["variable"].unique().tolist())
 
         # Tamaños (como pediste)
@@ -566,11 +502,8 @@ with tab2:
         top_left, top_right = st.columns([2.5, 1.2])
         with top_left:
             default_sel = sensors_all if len(sensors_all) <= 20 else sensors_all[:20]
-            sensors_sel = st.multiselect(
-                "Sensores",
-                sensors_all,
-                default=default_sel,
-                key="dash_sensors_sel",
+            sensors_sel = sensor_multiselect(
+                "Sensores", sensors_all, default_sel, "dash_sensors_sel", sensor_positions,
             )
         with top_right:
             shade_any = st.checkbox(
@@ -622,6 +555,7 @@ with tab2:
             # HEATMAPS (siempre disponibles, sin checkbox)
             # ===========================
             with st.expander("Heatmaps (resumen por sensor)", expanded=False):
+                st.caption("Azul: valores bajos · Gris claro: media del perfil · Rojo: valores altos. ⚠ indica fuera de límites.")
                 # Temperatura + MKT
                 if "temp_C" in variables:
                     summ_t = sensor_summary(
@@ -629,6 +563,7 @@ with tab2:
                         "temp_C",
                         low=t_low,
                         high=t_high,
+                        positions=sensor_positions,
                     )
 
                     fig_hm_t = heatmap_summary(
@@ -636,7 +571,7 @@ with tab2:
                         variable="temp_C",
                         low=t_low,
                         high=t_high,
-                        title="Resumen de Temperatura + MKT (°C)",
+                        title=chart_title("Resumen de Temperatura + MKT (°C)"),
                     )
                     fig_hm_t.set_size_inches(*DISPLAY_HM_FIGSIZE)
                     st.pyplot(fig_hm_t, use_container_width=True)
@@ -646,7 +581,7 @@ with tab2:
                         variable="temp_C",
                         low=t_low,
                         high=t_high,
-                        title="Resumen de Temperatura + MKT (°C)",
+                        title=chart_title("Resumen de Temperatura + MKT (°C)"),
                     )
                     fig_hm_t_export.set_size_inches(*EXPORT_HM_FIGSIZE)
                     hm_t_bytes = _fig_to_png_bytes(fig_hm_t_export, dpi=EXPORT_DPI)
@@ -669,6 +604,7 @@ with tab2:
                         "rh_pct",
                         low=rh_low,
                         high=rh_high,
+                        positions=sensor_positions,
                     )
 
                     fig_hm_h = heatmap_summary(
@@ -676,7 +612,7 @@ with tab2:
                         variable="rh_pct",
                         low=rh_low,
                         high=rh_high,
-                        title="Resumen de Humedad (%HR)",
+                        title=chart_title("Resumen de Humedad (%HR)"),
                     )
                     fig_hm_h.set_size_inches(*DISPLAY_HM_FIGSIZE)
                     st.pyplot(fig_hm_h, use_container_width=True)
@@ -686,7 +622,7 @@ with tab2:
                         variable="rh_pct",
                         low=rh_low,
                         high=rh_high,
-                        title="Resumen de Humedad (%HR)",
+                        title=chart_title("Resumen de Humedad (%HR)"),
                     )
                     fig_hm_h_export.set_size_inches(*EXPORT_HM_FIGSIZE)
                     hm_h_bytes = _fig_to_png_bytes(fig_hm_h_export, dpi=EXPORT_DPI)
@@ -716,7 +652,8 @@ with tab2:
                         low=t_low,
                         high=t_high,
                         shade_any_oos=shade_any,
-                        title="Temperatura (overlay)",
+                        shade_outside=shade_acceptance,
+                        title=chart_title("Temperatura (overlay)"),
                         figsize=DISPLAY_FIGSIZE,
                     )
                     st.pyplot(fig_temp, use_container_width=True)
@@ -728,7 +665,8 @@ with tab2:
                         low=t_low,
                         high=t_high,
                         shade_any_oos=shade_any,
-                        title="Temperatura (overlay)",
+                        shade_outside=shade_acceptance,
+                        title=chart_title("Temperatura (overlay)"),
                         figsize=EXPORT_FIGSIZE,
                     )
                     temp_bytes = _fig_to_png_bytes(fig_temp_export, dpi=EXPORT_DPI)
@@ -753,7 +691,8 @@ with tab2:
                         low=rh_low,
                         high=rh_high,
                         shade_any_oos=shade_any,
-                        title="Humedad relativa (overlay)",
+                        shade_outside=shade_acceptance,
+                        title=chart_title("Humedad relativa (overlay)"),
                         figsize=DISPLAY_FIGSIZE,
                     )
                     st.pyplot(fig_rh, use_container_width=True)
@@ -765,7 +704,8 @@ with tab2:
                         low=rh_low,
                         high=rh_high,
                         shade_any_oos=shade_any,
-                        title="Humedad relativa (overlay)",
+                        shade_outside=shade_acceptance,
+                        title=chart_title("Humedad relativa (overlay)"),
                         figsize=EXPORT_FIGSIZE,
                     )
                     rh_bytes = _fig_to_png_bytes(fig_rh_export, dpi=EXPORT_DPI)
@@ -785,7 +725,9 @@ with tab2:
 # TAB 4: CONAGUA (SMN mensual)
 # ==========================
 with tab_stats:
-    render_statistics(st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high)
+    render_statistics(
+        st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high, positions=sensor_positions,
+    )
 
 with tab3:
     st.subheader("SMN/CONAGUA — Resúmenes mensuales por Entidad Federativa")
@@ -851,7 +793,7 @@ with tab3:
                 low=None,
                 high=None,
                 shade_any_oos=False,
-                title=f"SMN/CONAGUA — {v_label}",
+                title=chart_title(f"SMN/CONAGUA — {v_label}"),
                 figsize=(12.5, 4.3),
             )
             st.pyplot(fig, use_container_width=True)
@@ -887,12 +829,10 @@ with tab3:
 with tab4:
     st.header("Reporte PDF (LaTeX)")
 
-    import re
     import numpy as np
     import pandas as pd
     import datetime as dt
     import matplotlib.pyplot as plt
-    import matplotlib.dates as mdates
 
     # ============================================================
     # REQUISITOS (ya existen en tu app.py)
@@ -912,19 +852,13 @@ with tab4:
     # ----------------------------
     # Selección de sensores
     # ----------------------------
-    def _sensor_sort_key(s: str):
-        s = str(s).strip()
-        m = re.search(r"(\d+)$", s)
-        return (0, int(m.group(1))) if m else (1, s)
-
-    sensors_all = sorted(df_long["sensor"].dropna().unique().tolist(), key=_sensor_sort_key)
-    default_sel = st.session_state.get("dash_sensors_sel", sensors_all)  # si TAB2 existe, úsalo; si no, todos
-
-    sensors_sel = st.multiselect(
-        "Sensores incluidos en el reporte",
-        options=sensors_all,
-        default=default_sel,
-        key="rep_sensors_sel",
+    sensors_all = ordered_sensors(df_long["sensor"].dropna().unique(), sensor_positions)
+    dashboard_selection = st.session_state.get("dash_sensors_sel", sensors_all)
+    default_sel = ordered_sensors(
+        (sensor for sensor in dashboard_selection if sensor in sensors_all), sensor_positions,
+    )
+    sensors_sel = sensor_multiselect(
+        "Sensores incluidos en el reporte", sensors_all, default_sel, "rep_sensors_sel", sensor_positions,
     )
     if not sensors_sel:
         st.error("Selecciona al menos un sensor para generar el reporte.")
@@ -1052,22 +986,22 @@ with tab4:
     heatmap_bytes = None
 
     if var_key == "temp_C":
-        summ_t = sensor_summary(df_rep, "temp_C", low=t_low_, high=t_high_)
+        summ_t = sensor_summary(df_rep, "temp_C", low=t_low_, high=t_high_, positions=sensor_positions)
         fig_hm = heatmap_summary(
             summ_t,
             variable="temp_C",
             low=t_low_,
             high=t_high_,
-            title="Resumen de Temperatura + MKT (°C)",
+            title=chart_title("Resumen de Temperatura + MKT (°C)"),
         )
     else:
-        summ_h = sensor_summary(df_rep, "rh_pct", low=rh_low_, high=rh_high_)
+        summ_h = sensor_summary(df_rep, "rh_pct", low=rh_low_, high=rh_high_, positions=sensor_positions)
         fig_hm = heatmap_summary(
             summ_h,
             variable="rh_pct",
             low=rh_low_,
             high=rh_high_,
-            title="Resumen de Humedad (%HR)",
+            title=chart_title("Resumen de Humedad (%HR)"),
         )
 
     fig_hm.set_size_inches(*DISPLAY_HM_FIGSIZE)
@@ -1076,9 +1010,9 @@ with tab4:
 
     # export
     if var_key == "temp_C":
-        fig_hm_export = heatmap_summary(summ_t, variable="temp_C", low=t_low_, high=t_high_, title="Resumen de Temperatura + MKT (°C)")
+        fig_hm_export = heatmap_summary(summ_t, variable="temp_C", low=t_low_, high=t_high_, title=chart_title("Resumen de Temperatura + MKT (°C)"))
     else:
-        fig_hm_export = heatmap_summary(summ_h, variable="rh_pct", low=rh_low_, high=rh_high_, title="Resumen de Humedad (%HR)")
+        fig_hm_export = heatmap_summary(summ_h, variable="rh_pct", low=rh_low_, high=rh_high_, title=chart_title("Resumen de Humedad (%HR)"))
 
     fig_hm_export.set_size_inches(*EXPORT_HM_FIGSIZE)
     heatmap_bytes = _fig_to_png_bytes(fig_hm_export, dpi=EXPORT_DPI)
@@ -1099,10 +1033,9 @@ with tab4:
     # ======================================================================
     st.subheader("Gráfica (todos los sensores) para el reporte")
 
-    plot_title = st.text_input(
-        "Título de la gráfica (todos los sensores)",
-        value=("Perfil de temperatura: (todos los sensores)" if var_key == "temp_C" else "Perfil de humedad relativa: (todos los sensores)"),
-        key="rep_plot_title",
+    plot_title = chart_title(
+        "Perfil de temperatura: (todos los sensores)"
+        if var_key == "temp_C" else "Perfil de humedad relativa: (todos los sensores)"
     )
 
     # Reutiliza tu función overlay (misma que TAB2)
@@ -1113,6 +1046,7 @@ with tab4:
         low=low,
         high=high,
         shade_any_oos=True,
+        shade_outside=shade_acceptance,
         title=plot_title,
         figsize=(14.0, 7.5),
     )
@@ -1168,7 +1102,7 @@ with tab4:
         df_tbl.pivot_table(index="timestamp_bin", columns="sensor", values="value", aggfunc="mean")
         .sort_index()
     )
-    pv_tbl = pv_tbl.reindex(sorted(pv_tbl.columns, key=_sensor_sort_key), axis=1)
+    pv_tbl = pv_tbl.reindex(ordered_sensors(pv_tbl.columns, sensor_positions), axis=1)
 
     if len(pv_tbl) > int(max_rows):
         idx = np.linspace(0, len(pv_tbl) - 1, int(max_rows), dtype=int)

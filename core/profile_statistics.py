@@ -3,8 +3,10 @@ from math import sqrt
 
 import pandas as pd
 
+from core.sensor_order import ordered_sensors
 
-def descriptive_statistics(readings: pd.DataFrame, low: float, high: float) -> pd.DataFrame:
+
+def descriptive_statistics(readings: pd.DataFrame, low: float, high: float, *, positions=None) -> pd.DataFrame:
     def summarize(values):
         outside = ~values.between(low, high)
         return {
@@ -20,8 +22,9 @@ def descriptive_statistics(readings: pd.DataFrame, low: float, high: float) -> p
             "% fuera": 100 * outside.mean(),
         }
 
-    rows = [{"Sensor": sensor, **summarize(group["value"])}
-            for sensor, group in readings.groupby("sensor", sort=False)]
+    groups = readings.groupby("sensor", sort=False)["value"]
+    rows = [{"Sensor": sensor, **summarize(groups.get_group(sensor))}
+            for sensor in ordered_sensors(groups.groups, positions)]
     rows.append({"Sensor": "Global (todas las lecturas)", **summarize(readings["value"])})
     return pd.DataFrame(rows)
 

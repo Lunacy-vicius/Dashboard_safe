@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 
+from core.sensor_order import ordered_sensors
+
 def mean_kinetic_temperature(temp_c: pd.Series, ea_kj_mol: float = 83.144) -> float:
     """
     MKT en °C. Fórmula estándar:
@@ -45,7 +47,7 @@ def oos_intervals(df: pd.DataFrame, ts_col: str, val_col: str, low: float | None
         i = j + 1
     return intervals
 
-def sensor_summary(df_long: pd.DataFrame, variable: str, low: float | None, high: float | None) -> pd.DataFrame:
+def sensor_summary(df_long: pd.DataFrame, variable: str, low: float | None, high: float | None, *, positions=None) -> pd.DataFrame:
     """
     df_long: timestamp, sensor, variable, value
     """
@@ -72,4 +74,4 @@ def sensor_summary(df_long: pd.DataFrame, variable: str, low: float | None, high
 
     if variable == "temp_C":
         out["mkt_C"] = x.groupby("sensor")["value"].apply(mean_kinetic_temperature)
-    return out.reset_index()
+    return out.reindex(ordered_sensors(out.index, positions)).reset_index()

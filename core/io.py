@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import io
 import re
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from core.huato import huato_header, read_huato
+from core.elitech import load_elitech_export as read_elitech_export
+from core.huato import huato_header, read_huato, read_huato_workbook
 
 
 # ---------------------------
@@ -42,10 +44,21 @@ def _bytes_io(uploaded_file) -> io.BytesIO:
 
 def load_huato_export(uploaded_file):
     """Return a parsed HUATO export, or None for a different format."""
-    if _ext(uploaded_file) != ".xls":
+    buf = _bytes_io(uploaded_file)
+    if huato_header(buf.getvalue()) is not None:
+        return read_huato(buf.getvalue())
+    if _ext(uploaded_file) in (".xls", ".xlsx"):
+        filename = Path(getattr(uploaded_file, "name", str(uploaded_file))).stem
+        return read_huato_workbook(buf, filename)
+    return None
+
+
+def load_elitech_export(uploaded_file):
+    if _ext(uploaded_file) not in (".xls", ".xlsx"):
         return None
-    data = _bytes_io(uploaded_file).getvalue()
-    return read_huato(data) if huato_header(data) is not None else None
+    name = getattr(uploaded_file, "name", str(uploaded_file))
+    return read_elitech_export(_bytes_io(uploaded_file), Path(name).stem)
+
 
 
 def list_tabs(uploaded_file) -> list[str]:
@@ -54,6 +67,9 @@ def list_tabs(uploaded_file) -> list[str]:
     """
     ext = _ext(uploaded_file)
     buf = _bytes_io(uploaded_file)
+
+    if huato_header(buf.getvalue()) is not None:
+        return ["Datos HUATO"]
 
     if ext in (".csv", ".txt", ".tsv"):
         return ["Datos"]
@@ -67,8 +83,6 @@ def list_tabs(uploaded_file) -> list[str]:
         return wb.sheetnames
 
     if ext == ".xls":
-        if huato_header(buf.getvalue()) is not None:
-            return ["Datos HUATO"]
         try:
             import xlrd  # type: ignore
         except Exception as e:
@@ -99,6 +113,10 @@ def read_tab(
     ext = _ext(uploaded_file)
     buf = _bytes_io(uploaded_file)
 
+    if huato_header(buf.getvalue()) is not None:
+        frame, _ = read_huato(buf.getvalue())
+        return frame.head(nrows) if nrows is not None else frame
+
     if ext in (".csv", ".txt", ".tsv"):
         return pd.read_csv(buf, sep=sep, engine="python", encoding=encoding,
                            header=header, skiprows=skiprows, nrows=nrows)
@@ -114,9 +132,6 @@ def read_tab(
         )
 
     if ext == ".xls":
-        if huato_header(buf.getvalue()) is not None:
-            frame, _ = read_huato(buf.getvalue())
-            return frame.head(nrows) if nrows is not None else frame
         return pd.read_excel(
             buf,
             sheet_name=sheet_name,

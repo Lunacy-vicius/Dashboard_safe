@@ -1,8 +1,10 @@
 import io
 import math
 import unittest
+from datetime import date, time
 
 import pandas as pd
+from openpyxl import Workbook
 
 from core.huato import huato_measurements
 from core.io import list_tabs, load_huato_export, read_tab
@@ -40,6 +42,28 @@ class HuatoTests(unittest.TestCase):
         self.xls.truncate(self.xls.getvalue().find(b"2\t2026-"))
         with self.assertRaisesRegex(ValueError, "declara 2 registros y contiene 1"):
             load_huato_export(self.xls)
+
+    def test_tabulated_huato_is_recognized_with_a_text_extension(self):
+        self.xls.name = "huato.tsv"
+        self.assertEqual(list_tabs(self.xls), ["Datos HUATO"])
+        readings, _ = huato_measurements(*load_huato_export(self.xls))
+        self.assertEqual(len(readings), 4)
+
+    def test_workbook_conversion_preserves_temperature_channels_and_native_dates(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["Logger Name:", "Test logger"])
+        sheet.append(["Logs Amount:", 2])
+        sheet.append(["SN", "DATE", "TIME", "T9-oC", "T10-oC"])
+        sheet.append([1, date(2026, 3, 4), time(10, 1, 24), -68.2, -60.0])
+        sheet.append([2, date(2026, 3, 4), time(10, 6, 24), -68.3, -60.1])
+        converted = io.BytesIO()
+        converted.name = "huato.xlsx"
+        workbook.save(converted)
+        original, _ = huato_measurements(*load_huato_export(self.xls))
+        imported, metadata = huato_measurements(*load_huato_export(converted))
+        pd.testing.assert_frame_equal(imported, original)
+        self.assertEqual(metadata["mediciones_excluidas"], 0)
 
 
 class StatisticsTests(unittest.TestCase):
