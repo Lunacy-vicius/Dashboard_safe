@@ -27,6 +27,16 @@
 \setlength{\tabcolsep}{6pt}
 \setlength{\parindent}{0pt}
 
+\newlength{\DataValueWidth}
+\newcommand{\DataValue}[1]{%
+  \settowidth{\DataValueWidth}{#1}%
+  \ifdim\DataValueWidth>\linewidth
+    \resizebox{\linewidth}{!}{#1}%
+  \else
+    #1%
+  \fi
+}
+
 % Columnas
 \newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
 \newcolumntype{P}[1]{>{\centering\arraybackslash}p{#1}} % centrado
@@ -169,7 +179,7 @@ Aplicación: \textbf{ {{ header.application }} }
 
 ((% for r in table.rows %))
 {{ r.ts }}
-((% for v in r.vals %)) & {{ v }}((% endfor %)) \\
+((% for v in r.vals %)) & \DataValue{ {{ v }} }((% endfor %)) \\
 \hline
 ((% endfor %))
 

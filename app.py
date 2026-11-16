@@ -17,8 +17,10 @@ from core.conagua import (
     monthly_climatology,
 )
 from core.io import list_tabs, read_tab
+from core.number_format import format_excel
 from paginas.importacion import load_measurements
 from paginas.estadisticos import render as render_statistics
+from paginas.estadisticos import show_measurements
 from core.plots import (
     add_acceptance_limits,
     format_time_axis,
@@ -162,6 +164,7 @@ def plot_overlay_all(
     figsize=(10.4, 3.8),
     *,
     shade_outside: bool = True,
+    decimals: int = 2,
 ):
     x = df_long[(df_long["variable"] == variable) & (df_long["sensor"].isin(sensors))].copy()
     x["timestamp"] = pd.to_datetime(x["timestamp"], errors="coerce", dayfirst=True)
@@ -181,7 +184,7 @@ def plot_overlay_all(
             continue
         ax.plot(xs["timestamp"], xs["value"], label=str(s), linewidth=0.8)
 
-    add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside)
+    add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside, decimals=decimals)
     ax.set_xlabel("Fecha y hora")
     ax.set_ylabel(_ylabel_from_variable(variable))
     ax.set_title(title or f"Overlay — {variable}", fontsize=12.5)
@@ -200,6 +203,14 @@ st.title("Perfiles térmicos")
 
 # Sidebar
 st.sidebar.header("Estilo y parámetros de aceptación")
+display_decimals = st.sidebar.number_input(
+    "Decimales de resultados",
+    min_value=0,
+    max_value=6,
+    value=2,
+    step=1,
+    help="Se aplica a los resultados y las gráficas. El redondeo solo afecta la presentación.",
+)
 styles = sorted(plt.style.available)
 style_choice = st.sidebar.selectbox(
     "Estilo (Matplotlib)",
@@ -453,6 +464,7 @@ with tab1:
                     intervals=intervals,
                     shade_outside=shade_acceptance,
                     title=chart_title("Serie de tiempo con excursiones (sombreado)"),
+                    decimals=display_decimals,
                 )
                 st.pyplot(fig_ts, use_container_width=True)
                 st.download_button(
@@ -464,7 +476,7 @@ with tab1:
                 )
 
                 summ = sensor_summary(df_long, var_sel, low=low, high=high, positions=sensor_positions)
-                fig_hm = heatmap_summary(summ, variable=var_sel, low=low, high=high, title=chart_title("Heatmap resumen"))
+                fig_hm = heatmap_summary(summ, variable=var_sel, low=low, high=high, title=chart_title("Heatmap resumen"), decimals=display_decimals)
                 st.pyplot(fig_hm, use_container_width=True)
                 st.download_button(
                     "Descargar heatmap (PNG, 300 dpi)",
@@ -532,18 +544,18 @@ with tab2:
             rh_k   = _kpi("rh_pct") if "rh_pct" in variables else None
 
             if temp_k is not None:
-                kcols[0].metric("Temp mín (°C)", f"{temp_k[0]:.2f}")
-                kcols[1].metric("Temp prom (°C)", f"{temp_k[1]:.2f}")
-                kcols[2].metric("Temp máx (°C)", f"{temp_k[2]:.2f}")
+                kcols[0].metric("Temp mín (°C)", format_excel(temp_k[0], display_decimals))
+                kcols[1].metric("Temp prom (°C)", format_excel(temp_k[1], display_decimals))
+                kcols[2].metric("Temp máx (°C)", format_excel(temp_k[2], display_decimals))
             else:
                 kcols[0].metric("Temp mín (°C)", "N/D")
                 kcols[1].metric("Temp prom (°C)", "N/D")
                 kcols[2].metric("Temp máx (°C)", "N/D")
 
             if rh_k is not None:
-                kcols[3].metric("HR mín (%)", f"{rh_k[0]:.2f}")
-                kcols[4].metric("HR prom (%)", f"{rh_k[1]:.2f}")
-                kcols[5].metric("HR máx (%)", f"{rh_k[2]:.2f}")
+                kcols[3].metric("HR mín (%)", format_excel(rh_k[0], display_decimals))
+                kcols[4].metric("HR prom (%)", format_excel(rh_k[1], display_decimals))
+                kcols[5].metric("HR máx (%)", format_excel(rh_k[2], display_decimals))
             else:
                 kcols[3].metric("HR mín (%)", "N/D")
                 kcols[4].metric("HR prom (%)", "N/D")
@@ -572,6 +584,7 @@ with tab2:
                         low=t_low,
                         high=t_high,
                         title=chart_title("Resumen de Temperatura + MKT (°C)"),
+                        decimals=display_decimals,
                     )
                     fig_hm_t.set_size_inches(*DISPLAY_HM_FIGSIZE)
                     st.pyplot(fig_hm_t, use_container_width=True)
@@ -582,6 +595,7 @@ with tab2:
                         low=t_low,
                         high=t_high,
                         title=chart_title("Resumen de Temperatura + MKT (°C)"),
+                        decimals=display_decimals,
                     )
                     fig_hm_t_export.set_size_inches(*EXPORT_HM_FIGSIZE)
                     hm_t_bytes = _fig_to_png_bytes(fig_hm_t_export, dpi=EXPORT_DPI)
@@ -613,6 +627,7 @@ with tab2:
                         low=rh_low,
                         high=rh_high,
                         title=chart_title("Resumen de Humedad (%HR)"),
+                        decimals=display_decimals,
                     )
                     fig_hm_h.set_size_inches(*DISPLAY_HM_FIGSIZE)
                     st.pyplot(fig_hm_h, use_container_width=True)
@@ -623,6 +638,7 @@ with tab2:
                         low=rh_low,
                         high=rh_high,
                         title=chart_title("Resumen de Humedad (%HR)"),
+                        decimals=display_decimals,
                     )
                     fig_hm_h_export.set_size_inches(*EXPORT_HM_FIGSIZE)
                     hm_h_bytes = _fig_to_png_bytes(fig_hm_h_export, dpi=EXPORT_DPI)
@@ -655,6 +671,7 @@ with tab2:
                         shade_outside=shade_acceptance,
                         title=chart_title("Temperatura (overlay)"),
                         figsize=DISPLAY_FIGSIZE,
+                        decimals=display_decimals,
                     )
                     st.pyplot(fig_temp, use_container_width=True)
 
@@ -668,6 +685,7 @@ with tab2:
                         shade_outside=shade_acceptance,
                         title=chart_title("Temperatura (overlay)"),
                         figsize=EXPORT_FIGSIZE,
+                        decimals=display_decimals,
                     )
                     temp_bytes = _fig_to_png_bytes(fig_temp_export, dpi=EXPORT_DPI)
                     plt.close(fig_temp_export)
@@ -694,6 +712,7 @@ with tab2:
                         shade_outside=shade_acceptance,
                         title=chart_title("Humedad relativa (overlay)"),
                         figsize=DISPLAY_FIGSIZE,
+                        decimals=display_decimals,
                     )
                     st.pyplot(fig_rh, use_container_width=True)
 
@@ -707,6 +726,7 @@ with tab2:
                         shade_outside=shade_acceptance,
                         title=chart_title("Humedad relativa (overlay)"),
                         figsize=EXPORT_FIGSIZE,
+                        decimals=display_decimals,
                     )
                     rh_bytes = _fig_to_png_bytes(fig_rh_export, dpi=EXPORT_DPI)
                     plt.close(fig_rh_export)
@@ -726,7 +746,7 @@ with tab2:
 # ==========================
 with tab_stats:
     render_statistics(
-        st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high, positions=sensor_positions,
+        st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high, positions=sensor_positions, decimals=display_decimals,
     )
 
 with tab3:
@@ -746,7 +766,7 @@ with tab3:
 
     dfm = st.session_state.get("smn_monthly")
     if dfm is not None:
-        st.dataframe(dfm.head(30), use_container_width=True)
+        show_measurements(dfm.head(30), display_decimals)
 
         entidades = list_entidades(dfm)
         years = dfm["year"].dropna().astype(int)
@@ -795,6 +815,7 @@ with tab3:
                 shade_any_oos=False,
                 title=chart_title(f"SMN/CONAGUA — {v_label}"),
                 figsize=(12.5, 4.3),
+                decimals=display_decimals,
             )
             st.pyplot(fig, use_container_width=True)
             st.download_button(
@@ -817,7 +838,7 @@ with tab3:
             else:
                 lab_view = lab.copy()
 
-            st.dataframe(lab_view, use_container_width=True)
+            show_measurements(lab_view, display_decimals)
 
 
 # ==========================
@@ -993,6 +1014,7 @@ with tab4:
             low=t_low_,
             high=t_high_,
             title=chart_title("Resumen de Temperatura + MKT (°C)"),
+            decimals=display_decimals,
         )
     else:
         summ_h = sensor_summary(df_rep, "rh_pct", low=rh_low_, high=rh_high_, positions=sensor_positions)
@@ -1002,6 +1024,7 @@ with tab4:
             low=rh_low_,
             high=rh_high_,
             title=chart_title("Resumen de Humedad (%HR)"),
+            decimals=display_decimals,
         )
 
     fig_hm.set_size_inches(*DISPLAY_HM_FIGSIZE)
@@ -1010,9 +1033,9 @@ with tab4:
 
     # export
     if var_key == "temp_C":
-        fig_hm_export = heatmap_summary(summ_t, variable="temp_C", low=t_low_, high=t_high_, title=chart_title("Resumen de Temperatura + MKT (°C)"))
+        fig_hm_export = heatmap_summary(summ_t, variable="temp_C", low=t_low_, high=t_high_, title=chart_title("Resumen de Temperatura + MKT (°C)"), decimals=display_decimals)
     else:
-        fig_hm_export = heatmap_summary(summ_h, variable="rh_pct", low=rh_low_, high=rh_high_, title=chart_title("Resumen de Humedad (%HR)"))
+        fig_hm_export = heatmap_summary(summ_h, variable="rh_pct", low=rh_low_, high=rh_high_, title=chart_title("Resumen de Humedad (%HR)"), decimals=display_decimals)
 
     fig_hm_export.set_size_inches(*EXPORT_HM_FIGSIZE)
     heatmap_bytes = _fig_to_png_bytes(fig_hm_export, dpi=EXPORT_DPI)
@@ -1049,6 +1072,7 @@ with tab4:
         shade_outside=shade_acceptance,
         title=plot_title,
         figsize=(14.0, 7.5),
+        decimals=display_decimals,
     )
     st.pyplot(fig_ts, use_container_width=True)
 
@@ -1120,7 +1144,7 @@ with tab4:
         vals = []
         for c in pv_tbl.columns:
             v = row[c]
-            vals.append("" if pd.isna(v) else f"{v:.1f}")
+            vals.append(format_excel(v, display_decimals))
         rows.append({"ts": ts.strftime("%d-%m-%Y %H:%M"), "vals": vals})
 
     table_ctx = {
@@ -1134,7 +1158,7 @@ with tab4:
     }
 
     with st.expander("Vista previa (primeras 20 filas)", expanded=False):
-        st.dataframe(pv_tbl.head(20), use_container_width=True)
+        show_measurements(pv_tbl.head(20), display_decimals)
 
     st.divider()
 

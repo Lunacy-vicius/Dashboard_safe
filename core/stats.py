@@ -70,7 +70,7 @@ def sensor_summary(df_long: pd.DataFrame, variable: str, low: float | None, high
 
     oos = x.assign(bad=bad).groupby("sensor")["bad"].agg(["sum", "mean"]).rename(columns={"sum":"n_oos","mean":"pct_oos"})
     out = out.join(oos, how="left")
-    out["pct_oos"] = (out["pct_oos"] * 100.0).round(3)
+    out["pct_oos"] = out["pct_oos"] * 100.0
 
     if variable == "temp_C":
         out["mkt_C"] = x.groupby("sensor")["value"].apply(mean_kinetic_temperature)

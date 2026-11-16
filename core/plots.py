@@ -9,6 +9,8 @@ import matplotlib.ticker as ticker
 import numpy as np
 import pandas as pd
 
+from core.number_format import format_excel
+
 
 def _ylabel_from_variable(variable: str) -> str:
     v = (variable or "").strip().lower()
@@ -38,7 +40,9 @@ def format_time_axis(ax, tmin: pd.Timestamp, tmax: pd.Timestamp) -> None:
         label.set_rotation_mode("anchor")
 
 
-def add_acceptance_limits(ax, values, low, high, *, shade_outside: bool = True) -> None:
+def add_acceptance_limits(
+    ax, values, low, high, *, shade_outside: bool = True, decimals: int = 2,
+) -> None:
     """Fit all readings and limits, reserving space for the two shaded zones."""
     values = np.asarray(values, dtype=float)
     finite = values[np.isfinite(values)]
@@ -51,9 +55,11 @@ def add_acceptance_limits(ax, values, low, high, *, shade_outside: bool = True) 
 
     minimum, maximum = min(bounds), max(bounds)
     pad = max((maximum - minimum) * 0.10, 0.5)
-    locator = ticker.MaxNLocator(nbins=8, min_n_ticks=4)
+    locator = ticker.MaxNLocator(nbins=8, min_n_ticks=1 if decimals == 0 else 4,
+                                 integer=decimals == 0)
     ticks = locator.tick_values(minimum - pad, maximum + pad)
     ax.yaxis.set_major_locator(locator)
+    ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda value, _: format_excel(value, decimals)))
     ax.set_ylim(ticks[0], ticks[-1])
 
     limit_color = "#b72039"
@@ -66,7 +72,7 @@ def add_acceptance_limits(ax, values, low, high, *, shade_outside: bool = True) 
     for limit, label in ((low, "Límite bajo"), (high, "Límite alto")):
         if limit is not None:
             ax.axhline(limit, color=limit_color, linestyle="--", linewidth=1.5,
-                       label=f"{label} {limit:g}", zorder=3)
+                       label=f"{label} {format_excel(limit, decimals)}", zorder=3)
 
 
 def layout_profile_figure(fig, ax):
@@ -95,6 +101,7 @@ def plot_timeseries(
     title=None,
     *,
     shade_outside: bool = True,
+    decimals: int = 2,
 ):
     """
     Serie por sensor.
@@ -109,7 +116,7 @@ def plot_timeseries(
     fig, ax = plt.subplots(figsize=(14, 7))
     ax.plot(x["timestamp"], x["value"], linewidth=0.9, label=str(sensor))
 
-    add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside)
+    add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside, decimals=decimals)
     if intervals:
         for start, end in intervals:
             ax.axvspan(start, end, facecolor="#bd8835", alpha=0.18, zorder=1)
@@ -139,6 +146,8 @@ def heatmap_summary(
     low: float | None,
     high: float | None,
     title: str,
+    *,
+    decimals: int = 2,
 ):
     """
     Heatmap tipo tabla con ⚠:
@@ -188,7 +197,11 @@ def heatmap_summary(
             "perfil_relativo", ["#215685", "#f7f7f7", "#b71937"], N=257,
         )
         norm = colors.TwoSlopeNorm(vmin=minimum, vcenter=reference, vmax=maximum)
-        ticks = [minimum, reference, maximum]
+        # Keep the reference tick when coarse rounding makes labels identical.
+        unique_ticks = {}
+        for value in (reference, minimum, maximum):
+            unique_ticks.setdefault(format_excel(value, decimals), value)
+        ticks = sorted(unique_ticks.values())
     else:
         palette = colors.ListedColormap(["#f7f7f7"])
         norm = colors.Normalize(vmin=minimum - 0.5, vmax=maximum + 0.5)
@@ -209,7 +222,8 @@ def heatmap_summary(
         if not np.isfinite(val):
             continue
         warn = (low is not None and val < low) or (high is not None and val > high)
-        txt = f"⚠ {val:.2f}" if warn else f"{val:.2f}"
+        number = format_excel(val, decimals)
+        txt = f"⚠ {number}" if warn else number
         rgb = np.array(palette(norm(val))[:3])
         linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
         luminance = linear @ [0.2126, 0.7152, 0.0722]
@@ -219,7 +233,8 @@ def heatmap_summary(
 
     colorbar = fig.colorbar(im, ax=ax, fraction=0.02, pad=0.02, ticks=ticks)
     colorbar.set_label("°C" if v == "temp_c" else "%HR")
-    formatter = ticker.ScalarFormatter(useOffset=False)
-    colorbar.ax.yaxis.set_major_formatter(formatter)
+    colorbar.ax.yaxis.set_major_formatter(
+        ticker.FuncFormatter(lambda value, _: format_excel(value, decimals)),
+    )
     fig.tight_layout()
     return fig

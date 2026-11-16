@@ -136,5 +136,6 @@ def classify_seasons(
         g["cold_thr"] = c_thr
         return g
 
-    out = x.groupby("entidad", group_keys=False).apply(_label_group)
+    groups = [_label_group(group) for _, group in x.groupby("entidad", sort=False)]
+    out = pd.concat(groups) if groups else _label_group(x.iloc[:0])
     return out.sort_values(["entidad", "month"]).reset_index(drop=True)
