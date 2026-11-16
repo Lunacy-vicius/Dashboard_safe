@@ -13,6 +13,8 @@ from core.profile_statistics import (
     descriptive_statistics,
     reference_differences,
     thermal_fluctuation,
+    thermal_report,
+    thermal_report_detail,
 )
 
 
@@ -103,3 +105,38 @@ class StatisticsTests(unittest.TestCase):
         duplicate = self.readings.iloc[[0]].assign(timestamp=pd.Timestamp("2026-01-01 10:00:24"))
         with self.assertRaisesRegex(ValueError, "más de una lectura por sensor"):
             align_temperatures(pd.concat([self.readings, duplicate]), 5)
+
+    def test_report_uses_full_period_for_temporal_statistics_and_aligned_readings_for_reference(self):
+        positions = {"T2": 1, "T1": 2}
+        summary = descriptive_statistics(self.readings, 10, 20, positions=positions)
+        sensors = summary.iloc[:-1]
+        fluctuation = thermal_fluctuation(sensors)
+        complete, _, _ = align_temperatures(self.readings, 5)
+        relative = reference_differences(complete, "T1")
+        report, equipment = thermal_report(
+            sensors, summary.iloc[-1], fluctuation, relative, positions, {"T2": "Logger 2"},
+        )
+        first = report.iloc[0]
+        self.assertEqual(first["Termorregistrador"], "Logger 2")
+        self.assertEqual(first["No. lecturas"], 3)
+        self.assertEqual(first["Fuera de rango"], 1)
+        self.assertAlmostEqual(first["Gradiente T (°C)"], 8 / math.sqrt(3))
+        self.assertAlmostEqual(first["Fluctuación T (°C)"], (first["Media (°C)"] - 14) / math.sqrt(3))
+        metrics = equipment.set_index("Indicador")
+        self.assertEqual(metrics.loc["Punto caliente", "Sensor"], "T2")
+        self.assertEqual(metrics.loc["Punto más estable (espacial)", "Sensor"], "T1")
+        self.assertEqual(metrics.loc["Media global", "Resultado (°C)"], 16)
+        self.assertAlmostEqual(metrics.loc["Gradiente del sistema", "Resultado (°C)"], first["Media (°C)"] - 11)
+
+        detail = thermal_report_detail(self.readings, report, complete, "T1", 5)
+        self.assertEqual(detail["Fecha/hora"].tolist(), sorted(self.readings["timestamp"]))
+        self.assertEqual(detail["Diferencia con referencia (°C)"].iloc[3], 8)
+        self.assertTrue(pd.isna(detail["Diferencia con referencia (°C)"].iloc[-1]))
+        self.assertFalse(pd.isna(detail["Desv. respecto a media (°C)"].iloc[-1]))
+
+        pending, pending_equipment = thermal_report(
+            sensors, summary.iloc[-1], fluctuation, None, positions, {},
+        )
+        self.assertTrue(pending["Gradiente T (°C)"].isna().all())
+        self.assertTrue(pending["Fluctuación T (°C)"].notna().all())
+        self.assertTrue(pd.isna(pending_equipment.set_index("Indicador").loc["Gradiente T máximo", "Resultado (°C)"]))

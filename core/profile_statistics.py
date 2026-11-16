@@ -73,3 +73,100 @@ def reference_differences(complete: pd.DataFrame, reference: str) -> pd.DataFram
         "Fecha/hora del Δ máximo": differences.idxmax().to_numpy(),
         "u espacial rectangular (°C)": differences.max().to_numpy() / sqrt(3),
     })
+
+
+def thermal_report(
+    sensor_summary: pd.DataFrame,
+    global_summary: pd.Series,
+    fluctuation: pd.DataFrame,
+    relative: pd.DataFrame | None,
+    positions: dict[str, int],
+    codes: dict[str, str],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Build the per-sensor and equipment tables from the report workbook."""
+    report = sensor_summary[["Sensor", "N", "S (N−1)", "Promedio", "Mínimo", "Máximo", "Rango", "Lecturas fuera"]].rename(
+        columns={
+            "N": "No. lecturas", "S (N−1)": "S T (°C)", "Promedio": "Media (°C)",
+            "Mínimo": "Mínimo (°C)", "Máximo": "Máximo (°C)", "Rango": "Recorrido (°C)",
+            "Lecturas fuera": "Fuera de rango",
+        },
+    )
+    sensor_ids = report["Sensor"]
+    report.insert(0, "Posición", sensor_ids.map(positions).astype("Int64"))
+    report.insert(2, "Termorregistrador", sensor_ids.map(lambda sensor: codes.get(sensor, sensor)))
+    if relative is None:
+        report["Diferencia máx. referencia (°C)"] = float("nan")
+    else:
+        report["Diferencia máx. referencia (°C)"] = sensor_ids.map(
+            relative.set_index("Sensor")["Δ máximo frente a la referencia (°C)"],
+        )
+    report["Desv. máx. media (°C)"] = sensor_ids.map(
+        fluctuation.set_index("Sensor")["Desvío máximo respecto a la media (°C)"],
+    )
+    # Match the report's treatment of floating-point noise near zero.
+    for source, target in (
+        ("Diferencia máx. referencia (°C)", "Gradiente T (°C)"),
+        ("Desv. máx. media (°C)", "Fluctuación T (°C)"),
+    ):
+        amplitude = report[source]
+        report[target] = amplitude.mask(amplitude.abs() < 1e-10, 0) / sqrt(3)
+
+    rows = []
+    for title, column, maximum in (
+        ("Punto caliente", "Media (°C)", True),
+        ("Punto frío", "Media (°C)", False),
+        ("Máximo de máximos", "Máximo (°C)", True),
+        ("Mínimo de mínimos", "Mínimo (°C)", False),
+        ("Punto más estable (temporal)", "Fluctuación T (°C)", False),
+        ("Punto menos estable (temporal)", "Fluctuación T (°C)", True),
+        ("Punto más estable (espacial)", "Gradiente T (°C)", False),
+        ("Punto menos estable (espacial)", "Gradiente T (°C)", True),
+    ):
+        values = report[column].dropna()
+        if values.empty:
+            rows.append((title, float("nan"), None, None, None))
+        else:
+            row = report.loc[values.idxmax() if maximum else values.idxmin()]
+            rows.append((title, row[column], row["Posición"], row["Sensor"], row["Termorregistrador"]))
+
+    for title, value in (
+        ("Gradiente del sistema", report["Media (°C)"].max() - report["Media (°C)"].min()
+         if len(report) > 1 else float("nan")),
+        ("Gradiente T máximo", report["Gradiente T (°C)"].max()),
+        ("Fluctuación T máxima", report["Fluctuación T (°C)"].max()),
+        ("Media global", global_summary["Promedio"]),
+        ("Desviación estándar poblacional", global_summary["σ (N)"]),
+    ):
+        rows.append((title, value, None, None, None))
+
+    characterization = pd.DataFrame(rows, columns=["Indicador", "Resultado (°C)", "Posición", "Sensor", "Termorregistrador"])
+    characterization["Posición"] = characterization["Posición"].astype("Int64")
+    return report[[
+        "Posición", "Sensor", "Termorregistrador", "No. lecturas", "S T (°C)",
+        "Diferencia máx. referencia (°C)", "Desv. máx. media (°C)", "Gradiente T (°C)",
+        "Fluctuación T (°C)", "Media (°C)", "Mínimo (°C)", "Máximo (°C)", "Recorrido (°C)", "Fuera de rango",
+    ]], characterization
+
+
+def thermal_report_detail(
+    readings: pd.DataFrame,
+    report: pd.DataFrame,
+    complete: pd.DataFrame,
+    reference: str | None,
+    tolerance_seconds: int,
+) -> pd.DataFrame:
+    """Trace each result to the original reading and, when aligned, its reference reading."""
+    detail = readings[["timestamp", "sensor", "value"]].rename(
+        columns={"timestamp": "Fecha/hora", "sensor": "Sensor", "value": "Temperatura (°C)"},
+    ).merge(report[["Sensor", "Posición", "Termorregistrador", "Media (°C)"]], on="Sensor", validate="many_to_one")
+    detail["Desv. respecto a media (°C)"] = (detail["Temperatura (°C)"] - detail["Media (°C)"]).abs()
+    detail["Referencia"] = reference
+    detail["Temperatura referencia (°C)"] = float("nan")
+    if reference is not None and not complete.empty:
+        stamps = detail["Fecha/hora"]
+        keys = stamps.dt.floor("min") if tolerance_seconds else stamps
+        detail["Temperatura referencia (°C)"] = keys.map(complete[reference])
+    detail["Diferencia con referencia (°C)"] = (
+        detail["Temperatura (°C)"] - detail["Temperatura referencia (°C)"]
+    ).abs()
+    return detail.sort_values(["Fecha/hora", "Posición"]).reset_index(drop=True)

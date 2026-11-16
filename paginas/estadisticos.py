@@ -1,3 +1,4 @@
+import pandas as pd
 import streamlit as st
 
 from core.number_format import format_excel, round_measurements
@@ -6,6 +7,8 @@ from core.profile_statistics import (
     descriptive_statistics,
     reference_differences,
     thermal_fluctuation,
+    thermal_report,
+    thermal_report_detail,
 )
 
 
@@ -22,28 +25,19 @@ def show_measurements(table, decimals: int, *, hide_index: bool = False):
     )
 
 
-def _show_table(table, label, name, decimals):
-    show_measurements(table, decimals, hide_index=True)
-    csv = table.to_csv(index=False, float_format=lambda value: format_excel(value, decimals))
+def _download_table(table, label, name, decimals=None):
+    formatter = None if decimals is None else lambda value: format_excel(value, decimals)
+    csv = table.to_csv(index=False, float_format=formatter)
     st.download_button(label, csv.encode("utf-8-sig"), file_name=f"{name}.csv",
                        mime="text/csv", key=name)
 
 
-def _render_thermal(temperatures, sensor_summary, decimals):
-    st.markdown("#### Fluctuación térmica")
-    fluctuation = thermal_fluctuation(sensor_summary)
-    _show_table(fluctuation, "Descargar fluctuación por sensor", "fluctuacion_termica", decimals)
-    st.caption(
-        "Pico a pico = máximo − mínimo en cada sensor. 2S es la semiamplitud de ±2S. "
-        "La u temporal divide el desvío máximo respecto a la media entre √3 "
-        "y supone una distribución rectangular. Con menos de dos lecturas no se informa fluctuación."
-    )
+def _show_table(table, label, name, decimals):
+    show_measurements(table, decimals, hide_index=True)
+    _download_table(table, label, name, decimals)
 
-    st.markdown("#### Gradiente térmico")
-    sensors = sensor_summary["Sensor"].tolist()
-    if len(sensors) < 2:
-        st.info("El gradiente requiere por lo menos dos sensores de temperatura.")
-        return
+
+def _select_alignment(temperatures, sensors):
     mode = st.radio("Coincidencia de lecturas", ["Fecha y hora exactas", "Mismo minuto con tolerancia"],
                     horizontal=True, key="stats_alignment")
     tolerance = 0
@@ -55,21 +49,20 @@ def _render_thermal(temperatures, sensor_summary, decimals):
         complete, skew, candidate_count = align_temperatures(temperatures, tolerance)
     except ValueError as exc:
         st.warning(str(exc))
-        return
+        return pd.DataFrame(), pd.Series(dtype=float), tolerance
 
     st.caption(
         f"Instantes comparables: {len(complete):,} de {candidate_count:,} con datos de los "
         f"{len(sensors)} sensores y dentro de la tolerancia. Se conservan las marcas originales."
     )
     if complete.empty:
-        st.info("No hay instantes comparables para calcular el gradiente en esta ventana.")
-        return
-    if len(complete) < candidate_count:
-        st.warning("Los gradientes se calculan únicamente en los instantes comparables.")
-    if tolerance:
-        st.caption(f"Desfase máximo observado entre lecturas comparadas: {format_excel(skew.max(), decimals)} s.")
+        st.info("Esta ventana no tiene instantes comparables con todos los sensores.")
+    elif len(complete) < candidate_count:
+        st.warning("La comparación entre sensores se limita a los instantes comparables.")
+    return complete.reindex(columns=sensors), skew, tolerance
 
-    complete = complete.reindex(columns=sensors)
+
+def _show_aligned_statistics(complete, skew, relative, decimals):
     means = complete.mean()
     widest = complete.max(axis=1) - complete.min(axis=1)
     instant = widest.idxmax()
@@ -83,20 +76,69 @@ def _render_thermal(temperatures, sensor_summary, decimals):
     gradients["Desfase entre relojes (s)"] = skew.to_numpy()
     _show_table(gradients, "Descargar gradiente por instante", "gradiente_termico", decimals)
 
-    reference = st.selectbox(
-        "Sensor de referencia (opcional)", [None, *sensors],
-        format_func=lambda value: "Sin asignar" if value is None else str(value),
-        key="stats_reference_sensor",
+    if relative is not None:
+        _show_table(relative, "Descargar diferencias frente a la referencia", "gradiente_referencia", decimals)
+
+
+def _render_thermal(temperatures, summary, low, high, positions, codes, decimals):
+    sensor_summary = summary.iloc[:-1]
+    sensors = sensor_summary["Sensor"].tolist()
+    fluctuation = thermal_fluctuation(sensor_summary)
+    st.markdown("#### Resultados para reporte térmico")
+
+    reference = None
+    complete, skew, tolerance = pd.DataFrame(), pd.Series(dtype=float), 0
+    if len(sensors) > 1:
+        reference = st.selectbox(
+            "Sensor junto al controlador", [None, *sensors],
+            format_func=lambda value: "Sin asignar" if value is None else
+            f"Posición {positions[value]} · {codes.get(value, value)}",
+            key="stats_reference_sensor",
+        )
+        complete, skew, tolerance = _select_alignment(temperatures, sensors)
+    else:
+        st.info("La comparación entre sensores requiere al menos dos sensores de temperatura.")
+
+    relative = reference_differences(complete, reference) if reference is not None and not complete.empty else None
+    report, characterization = thermal_report(sensor_summary, summary.iloc[-1], fluctuation, relative, positions, codes)
+    if low >= high:
+        report["Fuera de rango"] = pd.NA
+        st.warning("Corrige los límites de temperatura para calcular las lecturas fuera de rango.")
+    else:
+        st.caption(f"Rango de aceptación de temperatura de {format_excel(low, decimals)} a "
+                   f"{format_excel(high, decimals)} °C, extremos incluidos.")
+    if reference is None and len(sensors) > 1:
+        st.info("Selecciona el sensor junto al controlador para calcular el gradiente T del reporte.")
+    st.caption(
+        "S T es la desviación estándar muestral. Gradiente T = máxima diferencia absoluta frente "
+        "a la referencia ÷ √3. Fluctuación T = máxima desviación absoluta frente a la media del "
+        "sensor ÷ √3. Se aplica el criterio de cálculo del Excel de referencia."
     )
-    if reference is not None:
-        table = reference_differences(complete, reference)
-        st.caption("Δ máximo = mayor diferencia absoluta con la referencia en los instantes comparables. "
-                   "La u espacial divide ese Δ entre √3 bajo hipótesis rectangular.")
-        _show_table(table, "Descargar diferencias frente a la referencia", "gradiente_referencia", decimals)
-    st.caption("Los límites de aceptación de fluctuación y gradiente se establecen en el protocolo del equipo.")
+    _show_table(report, "Descargar resultados por termorregistrador (CSV)", "reporte_termico_sensores", decimals)
+
+    st.markdown("##### Caracterización del equipo")
+    st.caption(
+        "Puntos caliente y frío según la media de cada sensor. El gradiente del sistema es la "
+        "diferencia entre esas medias. En empate se muestra la primera posición. "
+        "La referencia se incluye en la estabilidad espacial y su diferencia consigo misma es cero."
+    )
+    _show_table(characterization, "Descargar caracterización del equipo (CSV)", "reporte_termico_equipo", decimals)
+    detail = thermal_report_detail(temperatures, report, complete, reference, tolerance)
+    _download_table(detail, "Descargar cálculo por lectura (CSV)", "reporte_termico_lecturas")
+
+    with st.expander("Estadísticos complementarios de fluctuación y gradiente"):
+        st.markdown("##### Fluctuación térmica")
+        _show_table(fluctuation, "Descargar fluctuación por sensor", "fluctuacion_termica", decimals)
+        st.caption("Pico a pico = máximo − mínimo. 2S es la semiamplitud de ±2S. "
+                   "Con menos de dos lecturas no se informa fluctuación.")
+        if not complete.empty:
+            st.markdown("##### Gradiente térmico")
+            if tolerance:
+                st.caption(f"Desfase máximo observado entre lecturas comparadas: {format_excel(skew.max(), decimals)} s.")
+            _show_aligned_statistics(complete, skew, relative, decimals)
 
 
-def render(df_long, t_low, t_high, rh_low, rh_high, *, positions=None, decimals: int = 2):
+def render(df_long, t_low, t_high, rh_low, rh_high, *, positions=None, sensor_codes=None, decimals: int = 2):
     st.subheader("Estadísticos")
     if df_long is None or df_long.empty:
         st.info("Primero carga datos en Dataloggers.")
@@ -118,11 +160,13 @@ def render(df_long, t_low, t_high, rh_low, rh_high, *, positions=None, decimals:
         table = descriptive_statistics(readings, low, high, positions=positions)
         _show_table(table, f"Descargar estadísticos de {title.lower()}", f"estadisticos_{variable}", decimals)
         if variable == "temp_C":
-            temperatures, temperature_summary = readings, table.iloc[:-1]
+            temperatures, temperature_summary = readings, table
     st.caption(
         "El promedio y la desviación globales usan todas las lecturas individuales. "
         "La desviación global incluye diferencias entre sensores y a lo largo del tiempo. "
         "El porcentaje fuera de límites es por lecturas."
     )
     if temperatures is not None:
-        _render_thermal(temperatures, temperature_summary, decimals)
+        if not positions:
+            positions = {sensor: index for index, sensor in enumerate(temperature_summary["Sensor"].iloc[:-1], 1)}
+        _render_thermal(temperatures, temperature_summary, t_low, t_high, positions, sensor_codes or {}, decimals)

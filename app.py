@@ -367,6 +367,8 @@ with tab1:
             if st.session_state.get("profile_upload_set") != upload_set:
                 st.session_state.pop("perfil_fechas", None)
                 st.session_state.pop("sensor_positions", None)
+                st.session_state.pop("sensor_codes", None)
+                st.session_state.pop("stats_reference_sensor", None)
                 version = st.session_state.get("sensor_positions_editor_version", 0)
                 st.session_state["sensor_positions_editor_version"] = version + 1
                 st.session_state["profile_upload_set"] = upload_set
@@ -750,7 +752,8 @@ with tab2:
 # ==========================
 with tab_stats:
     render_statistics(
-        st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high, positions=sensor_positions, decimals=display_decimals,
+        st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high,
+        positions=sensor_positions, sensor_codes=st.session_state.get("sensor_codes"), decimals=display_decimals,
     )
 
 with tab3:

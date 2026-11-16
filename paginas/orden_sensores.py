@@ -1,3 +1,5 @@
+from itertools import count
+
 import pandas as pd
 import streamlit as st
 
@@ -6,12 +8,20 @@ from core.sensor_order import ordered_sensors, validate_positions
 
 def edit_positions(sensors: list[str]) -> dict[str, int]:
     """Apply physical position edits together so users can swap two sensors."""
-    positions = st.session_state.get("sensor_positions", {})
+    saved = st.session_state.get("sensor_positions", {})
+    used = {saved[sensor] for sensor in sensors if sensor in saved}
+    available = (position for position in count(1) if position not in used)
+    positions = {sensor: saved[sensor] if sensor in saved else next(available) for sensor in sensors}
+    codes = st.session_state.get("sensor_codes", {})
     with st.expander("Asignar posiciones a los sensores"):
-        st.caption("Escribe la posición física de cada sensor. Usa un número diferente para cada uno.")
+        st.caption(
+            "Asigna una posición física distinta a cada sensor. "
+            "Si el código del termorregistrador es distinto al identificador importado, escríbelo aquí."
+        )
         table = pd.DataFrame({
             "Sensor": sensors,
-            "Posición": [positions.get(sensor, index) for index, sensor in enumerate(sensors, start=1)],
+            "Posición": [positions[sensor] for sensor in sensors],
+            "Código del termorregistrador": [codes.get(sensor, "") for sensor in sensors],
         })
         version = st.session_state.get("sensor_positions_editor_version", 0)
         with st.form("sensor_positions_form"):
@@ -34,11 +44,16 @@ def edit_positions(sensors: list[str]) -> dict[str, int]:
             st.rerun()
         if save:
             try:
-                positions = validate_positions(edited.itertuples(index=False, name=None))
+                positions = validate_positions(edited[["Sensor", "Posición"]].itertuples(index=False, name=None))
             except ValueError as exc:
                 st.error(str(exc))
             else:
                 st.session_state["sensor_positions"] = positions
+                st.session_state["sensor_codes"] = {
+                    sensor: code for sensor, code in zip(
+                        edited["Sensor"], edited["Código del termorregistrador"].fillna("").str.strip(),
+                    ) if code
+                }
                 st.success("Posiciones aplicadas al perfil.")
     return positions
 
