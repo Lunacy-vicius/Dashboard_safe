@@ -201,16 +201,17 @@ def plot_overlay_all(
 st.set_page_config(page_title="Perfiles térmicos", layout="wide")
 st.title("Perfiles térmicos")
 
+display_decimals = st.radio(
+    "Decimales de resultados",
+    options=list(range(7)),
+    index=2,
+    horizontal=True,
+    key="display_decimals",
+    help="Se aplica a indicadores, tablas de resultados, gráficas y PNG.",
+)
+
 # Sidebar
 st.sidebar.header("Estilo y parámetros de aceptación")
-display_decimals = st.sidebar.number_input(
-    "Decimales de resultados",
-    min_value=0,
-    max_value=6,
-    value=2,
-    step=1,
-    help="Se aplica a los resultados y las gráficas. El redondeo solo afecta la presentación.",
-)
 styles = sorted(plt.style.available)
 style_choice = st.sidebar.selectbox(
     "Estilo (Matplotlib)",
@@ -297,22 +298,25 @@ with tab1:
             try:
                 tabs = list_tabs(fobj)
             except Exception as e:
-                st.error(f"No pude listar pestañas en {fobj.name}: {e}")
+                st.warning(f"No se pudo abrir la vista previa de {fobj.name}. {e}")
                 tabs = []
 
             if tabs:
-                default_tab_idx = tabs.index("Lista") if "Lista" in tabs else 0
+                default_tab_idx = next(
+                    (index for index, name in enumerate(tabs) if name.casefold() in {"lista", "list"}),
+                    0,
+                )
                 tab_sel = st.selectbox("Pestaña a visualizar", tabs, index=default_tab_idx, key="tab1_sheet_sel")
 
                 try:
                     df_preview = read_tab(fobj, tab_sel, nrows=120)
-                except Exception:
-                    df_preview = None
-
-                if isinstance(df_preview, pd.DataFrame) and not df_preview.empty:
-                    st.dataframe(df_preview, use_container_width=True)
+                except Exception as e:
+                    st.warning(f"No se pudo leer la hoja {tab_sel}. {e}")
                 else:
-                    st.info("Esta pestaña no parece contener tabla (puede ser gráfico/imagen embebida).")
+                    if df_preview.empty:
+                        st.info("La hoja seleccionada no contiene celdas de datos.")
+                    else:
+                        st.dataframe(df_preview, use_container_width=True)
 
                 # Imágenes embebidas + descarga (si aplica)
                 if extract_images_from_sheet_xlsx is not None:

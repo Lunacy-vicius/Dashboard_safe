@@ -74,27 +74,13 @@ def list_tabs(uploaded_file) -> list[str]:
     if ext in (".csv", ".txt", ".tsv"):
         return ["Datos"]
 
-    if ext == ".xlsx":
-        try:
-            import openpyxl  # type: ignore
-        except Exception as e:
-            raise ImportError("Falta openpyxl para listar hojas en .xlsx") from e
-        wb = openpyxl.load_workbook(buf, read_only=True, data_only=True)
-        return wb.sheetnames
-
-    if ext == ".xls":
-        try:
-            import xlrd  # type: ignore
-        except Exception as e:
-            raise ImportError("Falta xlrd para listar hojas en .xls") from e
-        book = xlrd.open_workbook(file_contents=buf.getvalue())
-        return book.sheet_names()
-
-    # Si no sé la extensión, intento con pandas (puede fallar)
+    # Igual que la carga Elitech: pandas identifica el formato por contenido.
     try:
-        xls = pd.ExcelFile(buf)
-        return xls.sheet_names
+        with pd.ExcelFile(buf) as workbook:
+            return workbook.sheet_names
     except Exception:
+        if ext in (".xls", ".xlsx"):
+            raise
         return []
 
 
@@ -121,27 +107,7 @@ def read_tab(
         return pd.read_csv(buf, sep=sep, engine="python", encoding=encoding,
                            header=header, skiprows=skiprows, nrows=nrows)
 
-    if ext == ".xlsx":
-        return pd.read_excel(
-            buf,
-            sheet_name=sheet_name,
-            engine="openpyxl",
-            nrows=nrows,
-            skiprows=skiprows,
-            header=header,
-        )
-
-    if ext == ".xls":
-        return pd.read_excel(
-            buf,
-            sheet_name=sheet_name,
-            engine="xlrd",
-            nrows=nrows,
-            skiprows=skiprows,
-            header=header,
-        )
-
-    # fallback: deja que pandas intente elegir engine
+    # El motor se elige por contenido, aun si la extensión no coincide.
     return pd.read_excel(
         buf,
         sheet_name=sheet_name,

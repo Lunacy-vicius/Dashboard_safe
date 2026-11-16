@@ -1,10 +1,12 @@
 import io
+import sys
 import unittest
 from datetime import date, datetime, time
+from unittest.mock import patch
 
 from openpyxl import Workbook
 
-from core.io import load_elitech_export
+from core.io import list_tabs, load_elitech_export, read_tab
 
 
 def export(sheet_name, headings, rows, marker=None, preamble_rows=0):
@@ -47,6 +49,23 @@ class ElitechTests(unittest.TestCase):
         self.assertEqual(data["timestamp"].iloc[0], datetime(2026, 11, 13, 9, 0, 23))
         self.assertEqual(meta["unidad_temperatura_origen"], "°F")
         self.assertEqual(data["value"].tolist(), [25.0])
+
+    def test_preview_uses_workbook_content_when_xlsx_is_named_xls(self):
+        original_time = "13/11/2026 09:00:23"
+        file = export(
+            "Lista", ["No.", "Tiempo", "Temperatura°C"],
+            [[1, original_time, 23.257], [2, "13/11/2026 09:01:23", 23.156]],
+        )
+        file.name = "S12.xls"
+        with patch.dict(sys.modules, {"xlrd": None}):
+            self.assertEqual(list_tabs(file), ["Lista"])
+            preview = read_tab(file, "Lista", nrows=1)
+            data, _ = load_elitech_export(file)
+
+        self.assertEqual(preview.columns.tolist(), ["No.", "Tiempo", "Temperatura°C"])
+        self.assertEqual(preview.iloc[0].tolist(), [1, original_time, 23.257])
+        self.assertEqual(data["sensor"].unique().tolist(), ["S12"])
+        self.assertEqual(data["value"].tolist(), [23.257, 23.156])
 
     def test_unknown_sheet_and_unspecified_unit_are_not_guessed(self):
         rows = [[datetime(2026, 11, 13, 9), 77]]
