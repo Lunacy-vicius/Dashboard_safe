@@ -4,12 +4,27 @@ import math
 
 import matplotlib.colors as colors
 import matplotlib.dates as mdates
+from matplotlib import font_manager
+from matplotlib.text import Text
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import numpy as np
 import pandas as pd
 
 from core.number_format import format_excel
+
+
+CHART_FONT_SIZE = 11
+PROFILE_FIGSIZE = (8.5, 5.5)
+_AVAILABLE_FONTS = {font.name for font in font_manager.fontManager.ttflist}
+CHART_FONT = next(font for font in ("Arial", "Liberation Sans", "DejaVu Sans") if font in _AVAILABLE_FONTS)
+
+
+def apply_chart_typography(fig):
+    """Apply the requested type size to axes, annotations, colorbars and legends."""
+    for text in fig.findobj(Text):
+        text.set_fontfamily([CHART_FONT, "DejaVu Sans"])
+        text.set_fontsize(CHART_FONT_SIZE)
 
 
 def _ylabel_from_variable(variable: str) -> str:
@@ -76,18 +91,27 @@ def add_acceptance_limits(
 
 
 def layout_profile_figure(fig, ax):
-    """Keep the legend clear of the data and of the inclined time labels."""
+    """Fit an 11-point legend without covering time labels or sensor data."""
+    apply_chart_typography(fig)
     handles, labels = ax.get_legend_handles_labels()
     if not handles:
         fig.tight_layout()
         return
 
-    ncols = min(6 if max(map(len, labels)) > 13 else 8, len(labels))
-    rows = math.ceil(len(labels) / ncols)
-    legend_height = (0.18 * rows + 0.14) / fig.get_figheight()
-    fig.legend(handles, labels, loc="lower center", ncol=ncols, fontsize=8,
-               bbox_to_anchor=(0.5, 0.005), frameon=False)
-    fig.tight_layout(rect=(0, legend_height, 1, 1))
+    for ncols in range(min(8, len(labels)), 0, -1):
+        legend = fig.legend(
+            handles, labels, loc="lower center", ncol=ncols,
+            prop={"family": [CHART_FONT, "DejaVu Sans"], "size": CHART_FONT_SIZE},
+            bbox_to_anchor=(0.5, 0.005), frameon=False,
+        )
+        fig.canvas.draw()
+        bounds = legend.get_window_extent(fig.canvas.get_renderer())
+        if bounds.width <= fig.bbox.width * 0.98 or ncols == 1:
+            break
+        legend.remove()
+    legend_height = bounds.height / fig.dpi + 0.15
+    fig.set_figheight(max(fig.get_figheight(), legend_height + 4.5))
+    fig.tight_layout(rect=(0, legend_height / fig.get_figheight(), 1, 1))
 
 
 def plot_timeseries(
@@ -113,7 +137,7 @@ def plot_timeseries(
     x["value"] = pd.to_numeric(x["value"], errors="coerce")
     x = x.dropna(subset=["timestamp", "value"]).sort_values("timestamp")
 
-    fig, ax = plt.subplots(figsize=(14, 7))
+    fig, ax = plt.subplots(figsize=PROFILE_FIGSIZE)
     ax.plot(x["timestamp"], x["value"], linewidth=0.9, label=str(sensor))
 
     add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside, decimals=decimals)
@@ -126,11 +150,11 @@ def plot_timeseries(
         top = ax.get_ylim()[1]
         for b in season_bands:
             ax.axvspan(b["start"], b["end"], alpha=0.10)
-            ax.text(b["start"], top, b.get("label", ""), va="top", fontsize=9)
+            ax.text(b["start"], top, b.get("label", ""), va="top", fontsize=CHART_FONT_SIZE)
 
     ax.set_xlabel("Fecha y hora")
     ax.set_ylabel(_ylabel_from_variable(variable))
-    ax.set_title(title or f"Perfil — {sensor}", fontsize=15)
+    ax.set_title(title or f"Perfil — {sensor}", fontsize=CHART_FONT_SIZE)
     ax.grid(True, alpha=0.35)
 
     tmin = x["timestamp"].min() if not x.empty else pd.NaT
@@ -158,6 +182,8 @@ def heatmap_summary(
         fig, ax = plt.subplots(figsize=(8, 3))
         ax.axis("off")
         ax.set_title(title)
+        apply_chart_typography(fig)
+        fig.tight_layout()
         return fig
 
     cols = []
@@ -175,10 +201,12 @@ def heatmap_summary(
 
     data = summary.set_index("sensor")[cols]
     values = np.ma.masked_invalid(data.to_numpy(dtype=float, na_value=np.nan))
-    fig, ax = plt.subplots(figsize=(10, max(4, 0.42 * len(data))))
+    fig, ax = plt.subplots(figsize=(8.5, max(3.0, 1.3 + 0.32 * len(data))))
     if values.count() == 0:
         ax.axis("off")
         ax.set_title(title)
+        apply_chart_typography(fig)
+        fig.tight_layout()
         return fig
 
     minimum, maximum = float(values.min()), float(values.max())
@@ -215,7 +243,7 @@ def heatmap_summary(
     ax.set_xticks(range(len(labels)))
     ax.set_xticklabels(labels, rotation=0)
 
-    ax.set_title(title, fontsize=14, fontweight="bold")
+    ax.set_title(title, fontsize=CHART_FONT_SIZE, fontweight="bold")
     ax.grid(False)
 
     for index, val in np.ndenumerate(values.data):
@@ -228,7 +256,7 @@ def heatmap_summary(
         linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
         luminance = linear @ [0.2126, 0.7152, 0.0722]
         row, column = index
-        ax.text(column, row, txt, ha="center", va="center", fontsize=11,
+        ax.text(column, row, txt, ha="center", va="center", fontsize=CHART_FONT_SIZE,
                 color="white" if luminance < 0.179 else "black")
 
     colorbar = fig.colorbar(im, ax=ax, fraction=0.02, pad=0.02, ticks=ticks)
@@ -236,5 +264,6 @@ def heatmap_summary(
     colorbar.ax.yaxis.set_major_formatter(
         ticker.FuncFormatter(lambda value, _: format_excel(value, decimals)),
     )
+    apply_chart_typography(fig)
     fig.tight_layout()
     return fig
