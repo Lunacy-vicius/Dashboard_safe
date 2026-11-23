@@ -17,7 +17,7 @@ from core.conagua import (
     monthly_climatology,
 )
 from core.io import list_tabs, read_tab
-from core.testo import TABLE_EXPORT_HELP, is_testo_diagram
+from core.testo import TABLE_EXPORT_HELP, is_testo_report
 from core.number_format import format_excel
 from paginas.importacion import load_measurements
 from paginas.estadisticos import render as render_statistics
@@ -299,8 +299,8 @@ with tab1:
             try:
                 tabs = list_tabs(fobj)
             except Exception as e:
-                if is_testo_diagram(fobj.getvalue()):
-                    st.info("Informe de diagrama Testo reconocido. " + TABLE_EXPORT_HELP)
+                if is_testo_report(fobj.getvalue()):
+                    st.info("Informe Testo reconocido. " + TABLE_EXPORT_HELP)
                 else:
                     st.warning(f"No se pudo abrir la vista previa de {fobj.name}. {e}")
                 tabs = []

@@ -7,7 +7,7 @@ from openpyxl import Workbook
 from core.dataloggers import read_logger_files
 from core.profile_statistics import align_temperatures, descriptive_statistics
 from core.stats import sensor_summary
-from core.testo import TestoExportError, load_testo_export
+from core.testo import TestoExportError, is_testo_report, load_testo_export
 from test_elitech import export
 
 
@@ -45,6 +45,36 @@ def huato_export(filename='huato.xls', serial='HUATO-SERIAL'):
 
 
 class TestoTests(unittest.TestCase):
+    def test_comsoft_table_after_summary_preserves_serial_dates_and_column_order(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'Sheet1'
+        for row in [
+            ['Nombre del instrumento: LOGGER-3'],
+            ['Hora de inicio: 21/11/2026 11:55:00 a. m.', None, 'Mínimo', 'Máximo', 'Promedio'],
+            ['Hora de fin: 21/11/2026 12:00:00 p. m.', 'Humedad Relativa [%Hr]', 60, 70, 65],
+            ['Canales de medición: 2', 'Temperatura [°C]', 4, 7, 5.5],
+            ['Vista med.: 2'],
+            ['SN EXAMPLE-3\n'],
+        ]:
+            sheet.append(row)
+        sheet.append(['id', 'Fecha-Hora', 'Humedad Relativa[%Hr]', 'Temperatura[°C]'])
+        sheet.append([1, '21/11/2026 11:55:00 a. m.', '60,0', '4,0'])
+        sheet.append([2, '21/11/2026 12:00:00 p. m.', '70,0', '7,0'])
+        file = io.BytesIO()
+        workbook.save(file)
+        frame, meta = load_testo_export(file.getvalue(), 'S3')
+        self.assertEqual(meta['instrumento'], 'LOGGER-3')
+        self.assertEqual(meta['serie'], 'EXAMPLE-3')
+        self.assertEqual(meta['fila_encabezados'], 7)
+        self.assertEqual(meta['filas_origen'], 2)
+        self.assertEqual(meta['mediciones_excluidas'], 0)
+        self.assertEqual(frame.timestamp.max(), pd.Timestamp('2026-11-21 12:00:00'))
+        self.assertEqual(frame.loc[frame.variable.eq('temp_C'), 'value'].tolist(), [4, 7])
+        self.assertEqual(frame.loc[frame.variable.eq('rh_pct'), 'value'].tolist(), [60, 70])
+        markers = '\n'.join(['Nombre del instrumento:', 'Canales de medición:', 'Vista med.:']).encode('utf-16le')
+        self.assertTrue(is_testo_report(markers))
+
     def test_table_uses_instrument_identity_both_variables_and_original_seconds(self):
         file = testo_export(filename='Informe.xls')
         frame, meta = load_testo_export(file.getvalue(), 'Informe')

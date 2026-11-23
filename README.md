@@ -35,12 +35,13 @@ Cuando distintos instrumentos repiten un identificador, se agrega un prefijo con
 marca e identidad del equipo. Los datos estandarizados incluyen marca, archivo de
 origen e identificador original del canal.
 
-Testo admite tablas Excel identificables de ComSoft, con fecha/hora y temperatura
-y/o humedad. Las pruebas incluyen tablas sintéticas. Los cuatro ejemplos reales
-recibidos son informes de diagrama: dos contienen seis filas de resumen y una
-imagen, y dos fallan al abrir su estructura XLS. La app los reconoce e indica cómo
-exportar desde la vista Tabla de ComSoft. La compatibilidad con las tablas reales
-de esos instrumentos queda pendiente de recibir esa exportación.
+Testo reconoce las exportaciones de tabla de ComSoft con resumen inicial y
+encabezados «id», «Fecha-Hora», «Humedad Relativa[%Hr]» y «Temperatura[°C]».
+Detecta la fila de encabezados, el código del instrumento y el número de serie.
+Comprueba que la tabla tenga el número de registros declarado en «Vista med.».
+Se verificó el lector con los dos XLS originales proporcionados, contrastando
+cada lectura y marca temporal, además de las pruebas sintéticas de regresión.
+Los informes gráficos sin tabla reciben una indicación para exportar las lecturas.
 
 Las fechas y horas pueden estar juntas o separadas. Se conservan los segundos.
 Los textos de hora de ComSoft con «a. m.» o «p. m.» se interpretan automáticamente,

@@ -20,8 +20,8 @@ class TestoExportError(ValueError):
     """A recognized ComSoft export that cannot supply usable measurements."""
 
 
-def is_testo_diagram(data: bytes) -> bool:
-    """Identify the supplied legacy ComSoft report layout by its cell labels."""
+def is_testo_report(data: bytes) -> bool:
+    """Identify ComSoft report headers, including reports with a measurement table."""
     markers = ("Nombre del instrumento:", "Canales de medición:", "Vista med.:")
     return all(any(marker.encode(encoding) in data for encoding in ("utf-16le", "utf-8", "cp1252"))
                for marker in markers)
@@ -89,17 +89,17 @@ def load_testo_export(data: bytes, default_sensor: str) -> tuple[pd.DataFrame, d
     """Read identifiable ComSoft tables without turning summary values into samples."""
     if not data.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
         return None
-    diagram = is_testo_diagram(data)
+    report = is_testo_report(data)
     try:
         workbook = pd.ExcelFile(io.BytesIO(data))
     except Exception as exc:
-        if diagram:
+        if report:
             raise TestoExportError(
-                "TESTO: informe de diagrama reconocido, con una estructura XLS que no se pudo abrir. "
+                "TESTO: informe reconocido, con una estructura XLS que no se pudo abrir. "
                 + TABLE_EXPORT_HELP
             ) from exc
         raise
-    candidates, metadata, recognized = [], {}, diagram
+    candidates, metadata, recognized = [], {}, report
     with workbook:
         for sheet in workbook.sheet_names:
             preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=200)
@@ -112,7 +112,7 @@ def load_testo_export(data: bytes, default_sensor: str) -> tuple[pd.DataFrame, d
             )
             sheet_recognized |= any("testo" in cell or "comsoft" in cell for cell in cells)
             recognized |= sheet_recognized
-            if not sheet_recognized and not diagram:
+            if not sheet_recognized and not report:
                 continue
             for index, row in preview.iterrows():
                 mapping = _columns(row)
