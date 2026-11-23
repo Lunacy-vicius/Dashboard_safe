@@ -28,21 +28,25 @@ El PDF requiere además una distribución LaTeX con `pdflatex`; `pip` no la inst
 
 ## Importación
 
-Se aceptan XLS, XLSX y texto delimitado CSV/TXT/TSV. Selecciona hoja, fila de
-encabezados, columnas y nombre del sensor. Para texto puedes ajustar separador y
-codificación. Confirma separador decimal y unidad; los valores °F/K se convierten a °C.
-Las fechas ambiguas usan día/mes por defecto; puedes especificar un formato explícito.
-Fecha y hora pueden estar juntas o en columnas separadas. Los seriales Excel se
-admiten mediante una opción explícita para el sistema de fechas 1900.
+La carga automática puede combinar tablas de Testo, HUATO y Elitech en un mismo
+perfil. Se reconocen los encabezados y las unidades de cada formato. Todos los
+canales HUATO se conservan. Testo usa el nombre del instrumento de la exportación.
+Cuando distintos instrumentos repiten un identificador, se agrega un prefijo con
+marca e identidad del equipo. Los datos estandarizados incluyen marca, archivo de
+origen e identificador original del canal.
 
-Las exportaciones HUATO tabuladas con extensión `.xls` se reconocen por su
-cabecera y se importan con todos sus canales T1, T2, etc. Si diferentes equipos
-repiten nombres de canal, asigna un prefijo por instrumento en Dataloggers.
-Para el resto de formatos se procesa una columna de temperatura y una de HR por archivo. Para varios canales,
-exporta cada canal por separado o usa una tabla con identificador de sensor por fila.
-No se afirma compatibilidad validada con modelos TESTO/HUATO sin ensayar sus archivos
-reales. Los formatos propietarios y los falsos XLS (HTML/texto renombrado) no se
-convierten automáticamente fuera del formato HUATO descrito: exporta a un formato admitido desde el fabricante.
+Testo admite tablas Excel identificables de ComSoft, con fecha/hora y temperatura
+y/o humedad. Las pruebas incluyen tablas sintéticas. Los cuatro ejemplos reales
+recibidos son informes de diagrama: dos contienen seis filas de resumen y una
+imagen, y dos fallan al abrir su estructura XLS. La app los reconoce e indica cómo
+exportar desde la vista Tabla de ComSoft. La compatibilidad con las tablas reales
+de esos instrumentos queda pendiente de recibir esa exportación.
+
+Las fechas y horas pueden estar juntas o separadas. Se conservan los segundos.
+Los textos de hora de ComSoft con «a. m.» o «p. m.» se interpretan automáticamente,
+y las temperaturas °F se convierten a °C. El filtro de fecha/hora común se aplica
+a todas las marcas. La coincidencia temporal para comparar sensores mantiene
+las opciones exacta o por minuto con tolerancia de la pestaña Estadísticos.
 
 Formato estándar sugerido (HR es opcional):
 

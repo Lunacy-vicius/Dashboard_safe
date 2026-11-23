@@ -17,6 +17,7 @@ from core.conagua import (
     monthly_climatology,
 )
 from core.io import list_tabs, read_tab
+from core.testo import TABLE_EXPORT_HELP, is_testo_diagram
 from core.number_format import format_excel
 from paginas.importacion import load_measurements
 from paginas.estadisticos import render as render_statistics
@@ -278,7 +279,7 @@ with tab1:
     st.subheader("Carga automática de dataloggers")
 
     files = st.file_uploader(
-        "Sube tus archivos HUATO o Elitech",
+        "Sube tus archivos Testo, HUATO o Elitech (puedes combinar marcas)",
         type=["xls", "xlsx", "csv", "txt", "tsv"],
         accept_multiple_files=True,
     )
@@ -298,7 +299,10 @@ with tab1:
             try:
                 tabs = list_tabs(fobj)
             except Exception as e:
-                st.warning(f"No se pudo abrir la vista previa de {fobj.name}. {e}")
+                if is_testo_diagram(fobj.getvalue()):
+                    st.info("Informe de diagrama Testo reconocido. " + TABLE_EXPORT_HELP)
+                else:
+                    st.warning(f"No se pudo abrir la vista previa de {fobj.name}. {e}")
                 tabs = []
 
             if tabs:
@@ -369,6 +373,8 @@ with tab1:
                 st.session_state.pop("sensor_positions", None)
                 st.session_state.pop("sensor_codes", None)
                 st.session_state.pop("stats_reference_sensor", None)
+                st.session_state.pop("dash_sensors_sel", None)
+                st.session_state.pop("rep_sensors_sel", None)
                 version = st.session_state.get("sensor_positions_editor_version", 0)
                 st.session_state["sensor_positions_editor_version"] = version + 1
                 st.session_state["profile_upload_set"] = upload_set
@@ -417,6 +423,10 @@ with tab1:
             raw_table = df_long_raw.pivot(
                 index=["timestamp", "sensor"], columns="variable", values="value",
             ).reset_index().rename(columns={"temp_C": "Temperatura °C", "rh_pct": "Humedad %HR"})
+            provenance = df_long_raw.groupby(["timestamp", "sensor"], as_index=False)[
+                ["marca", "archivo_origen", "sensor_origen"]
+            ].agg(lambda values: ", ".join(sorted(values.unique())))
+            raw_table = raw_table.merge(provenance, on=["timestamp", "sensor"], validate="one_to_one")
             raw_table = raw_table.sort_values(
                 ["timestamp", "sensor"],
                 key=lambda column: column.map(rank) if column.name == "sensor" else column,
