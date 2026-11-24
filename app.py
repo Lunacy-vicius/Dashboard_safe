@@ -24,6 +24,8 @@ from paginas.estadisticos import show_measurements
 from core.plots import (
     CHART_FONTS,
     CHART_FONT_SIZE,
+    HUMIDITY_PALETTES,
+    TEMPERATURE_PALETTES,
     PROFILE_FIGSIZE,
     add_acceptance_limits,
     format_time_axis,
@@ -252,6 +254,23 @@ if actual_chart_font != chart_font_family:
     st.sidebar.caption(
         f"{chart_font_family} no está instalada aquí. Se usará {actual_chart_font} a {chart_font_size} pt."
     )
+
+st.sidebar.subheader("Paletas de los heatmaps")
+heatmap_temp_palette = st.sidebar.selectbox(
+    "Paleta de temperatura",
+    options=list(TEMPERATURE_PALETTES),
+    format_func=TEMPERATURE_PALETTES.__getitem__,
+    key="heatmap_temp_palette",
+    help="Solo paletas de azul (frío) a rojo (caliente), con un tono neutro en la media del perfil.",
+)
+heatmap_rh_palette = st.sidebar.selectbox(
+    "Paleta de humedad relativa",
+    options=list(HUMIDITY_PALETTES),
+    format_func=HUMIDITY_PALETTES.__getitem__,
+    key="heatmap_rh_palette",
+    help="Solo gradientes de humedad: tonos claros para menor %HR y oscuros para mayor %HR.",
+)
+heatmap_palettes = {"temp_C": heatmap_temp_palette, "rh_pct": heatmap_rh_palette}
 
 t_low = st.sidebar.number_input("Temp baja (°C)", value=18.0)
 t_high = st.sidebar.number_input("Temp alta (°C)", value=25.0)
@@ -520,6 +539,7 @@ with tab1:
                 fig_hm = heatmap_summary(
                     summ, variable=var_sel, low=low, high=high,
                     title=chart_title("Heatmap resumen"), decimals=display_decimals,
+                    palette_name=heatmap_palettes[var_sel],
                     **chart_font_kwargs,
                 )
                 st.pyplot(fig_hm, use_container_width=True)
@@ -608,7 +628,8 @@ with tab2:
             # HEATMAPS (siempre disponibles, sin checkbox)
             # ===========================
             with st.expander("Heatmaps (resumen por sensor)", expanded=False):
-                st.caption("Azul: valores bajos · Gris claro: media del perfil · Rojo: valores altos. ⚠ indica fuera de límites.")
+                st.caption("Temperatura: azul → neutro → rojo, de frío a caliente; el neutro corresponde a la media del perfil.")
+                st.caption("Humedad: tonos claros para menor %HR y oscuros para mayor %HR. ⚠ indica fuera de límites.")
                 # Temperatura + MKT
                 if "temp_C" in variables:
                     summ_t = sensor_summary(
@@ -626,6 +647,7 @@ with tab2:
                         high=t_high,
                         title=chart_title("Resumen de Temperatura + MKT (°C)"),
                         decimals=display_decimals,
+                        palette_name=heatmap_palettes["temp_C"],
                         **chart_font_kwargs,
                     )
                     st.pyplot(fig_hm_t, use_container_width=True)
@@ -637,6 +659,7 @@ with tab2:
                         high=t_high,
                         title=chart_title("Resumen de Temperatura + MKT (°C)"),
                         decimals=display_decimals,
+                        palette_name=heatmap_palettes["temp_C"],
                         **chart_font_kwargs,
                     )
                     hm_t_bytes = _fig_to_png_bytes(fig_hm_t_export, dpi=EXPORT_DPI)
@@ -669,6 +692,7 @@ with tab2:
                         high=rh_high,
                         title=chart_title("Resumen de Humedad (%HR)"),
                         decimals=display_decimals,
+                        palette_name=heatmap_palettes["rh_pct"],
                         **chart_font_kwargs,
                     )
                     st.pyplot(fig_hm_h, use_container_width=True)
@@ -680,6 +704,7 @@ with tab2:
                         high=rh_high,
                         title=chart_title("Resumen de Humedad (%HR)"),
                         decimals=display_decimals,
+                        palette_name=heatmap_palettes["rh_pct"],
                         **chart_font_kwargs,
                     )
                     hm_h_bytes = _fig_to_png_bytes(fig_hm_h_export, dpi=EXPORT_DPI)
@@ -1060,6 +1085,7 @@ with tab4:
             high=t_high_,
             title=chart_title("Resumen de Temperatura + MKT (°C)"),
             decimals=display_decimals,
+            palette_name=heatmap_palettes["temp_C"],
             **chart_font_kwargs,
         )
     else:
@@ -1071,6 +1097,7 @@ with tab4:
             high=rh_high_,
             title=chart_title("Resumen de Humedad (%HR)"),
             decimals=display_decimals,
+            palette_name=heatmap_palettes["rh_pct"],
             **chart_font_kwargs,
         )
 
@@ -1082,12 +1109,14 @@ with tab4:
         fig_hm_export = heatmap_summary(
             summ_t, variable="temp_C", low=t_low_, high=t_high_,
             title=chart_title("Resumen de Temperatura + MKT (°C)"), decimals=display_decimals,
+            palette_name=heatmap_palettes["temp_C"],
             **chart_font_kwargs,
         )
     else:
         fig_hm_export = heatmap_summary(
             summ_h, variable="rh_pct", low=rh_low_, high=rh_high_,
             title=chart_title("Resumen de Humedad (%HR)"), decimals=display_decimals,
+            palette_name=heatmap_palettes["rh_pct"],
             **chart_font_kwargs,
         )
 

@@ -16,6 +16,16 @@ from core.number_format import format_excel
 
 CHART_FONT_SIZE = 11
 CHART_FONTS = ("Arial", "Times New Roman", "DejaVu Sans")
+TEMPERATURE_PALETTES = {
+    "coolwarm": "Azul–rojo suave (original)",
+    "RdBu_r": "Azul–rojo intenso",
+    "bwr": "Azul–blanco–rojo",
+}
+HUMIDITY_PALETTES = {
+    "YlGnBu": "Amarillo–verde–azul (original)",
+    "GnBu": "Verde–azul",
+    "Blues": "Azules",
+}
 PROFILE_FIGSIZE = (8.5, 5.5)
 _AVAILABLE_FONTS = {font.name for font in font_manager.fontManager.ttflist}
 
@@ -190,12 +200,19 @@ def heatmap_summary(
     decimals: int = 2,
     font_family: str = "Arial",
     font_size: int = CHART_FONT_SIZE,
+    palette_name: str | None = None,
 ):
     """
     Heatmap tipo tabla con ⚠:
       - Temp: Mínimo, Máximo, Promedio, MKT (si existe)
       - HR:   Mínimo, Máximo, Promedio
     """
+    v = (variable or "").strip().lower()
+    allowed_palettes = TEMPERATURE_PALETTES if v == "temp_c" else HUMIDITY_PALETTES
+    if palette_name is None:
+        palette_name = "coolwarm" if v == "temp_c" else "YlGnBu"
+    if palette_name not in allowed_palettes:
+        raise ValueError(f"La paleta {palette_name!r} no está permitida para {variable}.")
     if summary is None or summary.empty:
         fig, ax = plt.subplots(figsize=(8, 3))
         ax.axis("off")
@@ -213,7 +230,6 @@ def heatmap_summary(
     if "mean" in summary.columns:
         cols.append("mean"); labels.append("Promedio")
 
-    v = (variable or "").strip().lower()
     if v == "temp_c" and ("mkt_C" in summary.columns):
         cols.append("mkt_C"); labels.append("MKT")
 
@@ -237,20 +253,21 @@ def heatmap_summary(
         if included.any():
             reference = float(np.average(means[included], weights=weights[included]))
 
+    palette = plt.get_cmap(palette_name).copy()
     if minimum < maximum:
         if not minimum < reference < maximum:
             reference = minimum + (maximum - minimum) / 2
-        palette = colors.LinearSegmentedColormap.from_list(
-            "perfil_relativo", ["#215685", "#f7f7f7", "#b71937"], N=257,
-        )
-        norm = colors.TwoSlopeNorm(vmin=minimum, vcenter=reference, vmax=maximum)
+        if v == "temp_c":
+            norm = colors.TwoSlopeNorm(vmin=minimum, vcenter=reference, vmax=maximum)
+        else:
+            norm = colors.Normalize(vmin=minimum, vmax=maximum)
         # Keep the reference tick when coarse rounding makes labels identical.
         unique_ticks = {}
         for value in (reference, minimum, maximum):
             unique_ticks.setdefault(format_excel(value, decimals), value)
         ticks = sorted(unique_ticks.values())
     else:
-        palette = colors.ListedColormap(["#f7f7f7"])
+        palette = colors.ListedColormap([palette(0.5)])
         norm = colors.Normalize(vmin=minimum - 0.5, vmax=maximum + 0.5)
         ticks = [minimum]
     palette.set_bad("#e0e0e0")

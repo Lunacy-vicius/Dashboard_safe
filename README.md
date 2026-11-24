@@ -110,3 +110,15 @@ Si Arial o Times New Roman no están instaladas, se usa Liberation Sans o
 Liberation Serif, respectivamente (con DejaVu como alternativa disponible).
 La barra lateral indica la sustitución. Los cambios se aplican al modificar
 el selector o confirmar el tamaño, conservando los datos y el filtro activo.
+
+## Paletas independientes de los heatmaps
+
+La barra lateral tiene dos selectores independientes. Temperatura ofrece
+`coolwarm` (original), `RdBu_r` y `bwr`: siempre azul para los valores fríos,
+tono neutro en la media del perfil y rojo para los calientes. Humedad relativa
+ofrece `YlGnBu` (original), `GnBu` y `Blues`: gradientes de tonos claros para
+menor %HR y oscuros para mayor %HR. Las paletas térmicas no están disponibles
+para humedad, ni las de humedad para temperatura.
+
+La selección se aplica a Dataloggers, Dashboard, PNG e imágenes del PDF.
+Cambiar una paleta no cambia la de la otra variable, las lecturas ni los cálculos.
