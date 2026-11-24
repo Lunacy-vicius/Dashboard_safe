@@ -43,6 +43,13 @@ Se verificó el lector con los dos XLS originales proporcionados, contrastando
 cada lectura y marca temporal, además de las pruebas sintéticas de regresión.
 Los informes gráficos sin tabla reciben una indicación para exportar las lecturas.
 
+La importación y la vista previa usan el mismo lector: xlrd para XLS y openpyxl
+para XLSX, elegidos por el contenido del archivo. Si falta una dependencia o su
+versión es incompatible, se indica cómo actualizarla y se conserva el error real.
+Este caso no se interpreta como una exportación sin tabla. Tras actualizar el
+código, ejecuta `python -m pip install --upgrade -r requirements.txt` con el mismo
+Python que inicia Streamlit.
+
 Las fechas y horas pueden estar juntas o separadas. Se conservan los segundos.
 Los textos de hora de ComSoft con «a. m.» o «p. m.» se interpretan automáticamente,
 y las temperaturas °F se convierten a °C. El filtro de fecha/hora común se aplica

@@ -8,6 +8,8 @@ from datetime import datetime
 
 import pandas as pd
 
+from core.excel import open_excel
+
 from core.importing import normalize_measurements
 
 
@@ -61,7 +63,7 @@ def read_huato(data: bytes) -> tuple[pd.DataFrame, dict]:
 def read_huato_workbook(file: io.BytesIO, filename: str) -> tuple[pd.DataFrame, dict] | None:
     """Recognize a copy saved as a real Excel workbook by its HUATO table."""
     candidates = []
-    with pd.ExcelFile(file) as workbook:
+    with open_excel(file) as workbook:
         for sheet in workbook.sheet_names:
             preview = workbook.parse(sheet, header=None, nrows=25)
             for row_index, row in preview.iterrows():

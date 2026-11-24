@@ -7,6 +7,8 @@ from typing import Any
 
 import pandas as pd
 
+from core.excel import open_excel
+
 from core.elitech import load_elitech_export as read_elitech_export
 from core.huato import huato_header, read_huato, read_huato_workbook
 
@@ -74,9 +76,9 @@ def list_tabs(uploaded_file) -> list[str]:
     if ext in (".csv", ".txt", ".tsv"):
         return ["Datos"]
 
-    # Igual que la carga Elitech: pandas identifica el formato por contenido.
+    # La vista previa utiliza los mismos lectores que la importación.
     try:
-        with pd.ExcelFile(buf) as workbook:
+        with open_excel(buf) as workbook:
             return workbook.sheet_names
     except Exception:
         if ext in (".xls", ".xlsx"):
@@ -108,13 +110,14 @@ def read_tab(
                            header=header, skiprows=skiprows, nrows=nrows)
 
     # El motor se elige por contenido, aun si la extensión no coincide.
-    return pd.read_excel(
-        buf,
-        sheet_name=sheet_name,
-        nrows=nrows,
-        skiprows=skiprows,
-        header=header,
-    )
+    with open_excel(buf) as workbook:
+        return pd.read_excel(
+            workbook,
+            sheet_name=sheet_name,
+            nrows=nrows,
+            skiprows=skiprows,
+            header=header,
+        )
 
 
 def read_lista_raw(

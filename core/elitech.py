@@ -5,6 +5,8 @@ import re
 
 import pandas as pd
 
+from core.excel import open_excel
+
 from core.importing import label, normalize_measurements
 
 
@@ -62,7 +64,7 @@ def _record_columns(row: pd.Series) -> dict | None:
 
 def load_elitech_export(file, sensor_name: str) -> tuple[pd.DataFrame, dict] | None:
     """Read the record table, finding its header rather than assuming a row."""
-    with pd.ExcelFile(file) as workbook:
+    with open_excel(file) as workbook:
         candidates = []
         for sheet in workbook.sheet_names:
             preview = workbook.parse(sheet, header=None, nrows=100)

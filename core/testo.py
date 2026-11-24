@@ -1,10 +1,11 @@
 """Read ComSoft measurement tables and identify graphical report exports."""
 from __future__ import annotations
 
-import io
 import re
 
 import pandas as pd
+
+from core.excel import ExcelDependencyError, open_excel
 
 from core.elitech import _temperature_unit
 from core.importing import label, normalize_measurements
@@ -91,12 +92,13 @@ def load_testo_export(data: bytes, default_sensor: str) -> tuple[pd.DataFrame, d
         return None
     report = is_testo_report(data)
     try:
-        workbook = pd.ExcelFile(io.BytesIO(data))
+        workbook = open_excel(data)
+    except ExcelDependencyError:
+        raise
     except Exception as exc:
         if report:
             raise TestoExportError(
-                "TESTO: informe reconocido, con una estructura XLS que no se pudo abrir. "
-                + TABLE_EXPORT_HELP
+                f"TESTO: no se pudo abrir el archivo Excel. Detalle: {type(exc).__name__}: {exc}"
             ) from exc
         raise
     candidates, metadata, recognized = [], {}, report
