@@ -15,16 +15,30 @@ from core.number_format import format_excel
 
 
 CHART_FONT_SIZE = 11
+CHART_FONTS = ("Arial", "Times New Roman", "DejaVu Sans")
 PROFILE_FIGSIZE = (8.5, 5.5)
 _AVAILABLE_FONTS = {font.name for font in font_manager.fontManager.ttflist}
-CHART_FONT = next(font for font in ("Arial", "Liberation Sans", "DejaVu Sans") if font in _AVAILABLE_FONTS)
 
 
-def apply_chart_typography(fig):
-    """Apply the requested type size to axes, annotations, colorbars and legends."""
+def resolve_chart_font(font_family: str) -> str:
+    """Choose a predictable installed substitute when a font is unavailable."""
+    candidates = {
+        "Arial": ("Arial", "Liberation Sans", "DejaVu Sans"),
+        "Times New Roman": ("Times New Roman", "Liberation Serif", "DejaVu Serif"),
+        "DejaVu Sans": ("DejaVu Sans",),
+    }
+    return next(font for font in candidates[font_family] if font in _AVAILABLE_FONTS)
+
+
+CHART_FONT = resolve_chart_font("Arial")
+
+
+def apply_chart_typography(fig, *, font_family: str = "Arial", font_size: int = CHART_FONT_SIZE):
+    """Apply this figure's settings to axes, annotations, colorbars and legends."""
+    family = resolve_chart_font(font_family)
     for text in fig.findobj(Text):
-        text.set_fontfamily([CHART_FONT, "DejaVu Sans"])
-        text.set_fontsize(CHART_FONT_SIZE)
+        text.set_fontfamily([family, "DejaVu Sans"])
+        text.set_fontsize(font_size)
 
 
 def _ylabel_from_variable(variable: str) -> str:
@@ -90,9 +104,9 @@ def add_acceptance_limits(
                        label=f"{label} {format_excel(limit, decimals)}", zorder=3)
 
 
-def layout_profile_figure(fig, ax):
-    """Fit an 11-point legend without covering time labels or sensor data."""
-    apply_chart_typography(fig)
+def layout_profile_figure(fig, ax, *, font_family: str = "Arial", font_size: int = CHART_FONT_SIZE):
+    """Fit the chosen typography without covering time labels or sensor data."""
+    apply_chart_typography(fig, font_family=font_family, font_size=font_size)
     handles, labels = ax.get_legend_handles_labels()
     if not handles:
         fig.tight_layout()
@@ -101,7 +115,7 @@ def layout_profile_figure(fig, ax):
     for ncols in range(min(8, len(labels)), 0, -1):
         legend = fig.legend(
             handles, labels, loc="lower center", ncol=ncols,
-            prop={"family": [CHART_FONT, "DejaVu Sans"], "size": CHART_FONT_SIZE},
+            prop={"family": [resolve_chart_font(font_family), "DejaVu Sans"], "size": font_size},
             bbox_to_anchor=(0.5, 0.005), frameon=False,
         )
         fig.canvas.draw()
@@ -126,6 +140,8 @@ def plot_timeseries(
     *,
     shade_outside: bool = True,
     decimals: int = 2,
+    font_family: str = "Arial",
+    font_size: int = CHART_FONT_SIZE,
 ):
     """
     Serie por sensor.
@@ -150,17 +166,17 @@ def plot_timeseries(
         top = ax.get_ylim()[1]
         for b in season_bands:
             ax.axvspan(b["start"], b["end"], alpha=0.10)
-            ax.text(b["start"], top, b.get("label", ""), va="top", fontsize=CHART_FONT_SIZE)
+            ax.text(b["start"], top, b.get("label", ""), va="top", fontsize=font_size)
 
     ax.set_xlabel("Fecha y hora")
     ax.set_ylabel(_ylabel_from_variable(variable))
-    ax.set_title(title or f"Perfil — {sensor}", fontsize=CHART_FONT_SIZE)
+    ax.set_title(title or f"Perfil — {sensor}", fontsize=font_size)
     ax.grid(True, alpha=0.35)
 
     tmin = x["timestamp"].min() if not x.empty else pd.NaT
     tmax = x["timestamp"].max() if not x.empty else pd.NaT
     format_time_axis(ax, tmin, tmax)
-    layout_profile_figure(fig, ax)
+    layout_profile_figure(fig, ax, font_family=font_family, font_size=font_size)
     return fig
 
 
@@ -172,6 +188,8 @@ def heatmap_summary(
     title: str,
     *,
     decimals: int = 2,
+    font_family: str = "Arial",
+    font_size: int = CHART_FONT_SIZE,
 ):
     """
     Heatmap tipo tabla con ⚠:
@@ -182,7 +200,7 @@ def heatmap_summary(
         fig, ax = plt.subplots(figsize=(8, 3))
         ax.axis("off")
         ax.set_title(title)
-        apply_chart_typography(fig)
+        apply_chart_typography(fig, font_family=font_family, font_size=font_size)
         fig.tight_layout()
         return fig
 
@@ -201,11 +219,12 @@ def heatmap_summary(
 
     data = summary.set_index("sensor")[cols]
     values = np.ma.masked_invalid(data.to_numpy(dtype=float, na_value=np.nan))
-    fig, ax = plt.subplots(figsize=(8.5, max(3.0, 1.3 + 0.32 * len(data))))
+    row_height = max(0.32, (font_size + 10) / 72)
+    fig, ax = plt.subplots(figsize=(8.5, max(3.0, 1.3 + row_height * len(data))))
     if values.count() == 0:
         ax.axis("off")
         ax.set_title(title)
-        apply_chart_typography(fig)
+        apply_chart_typography(fig, font_family=font_family, font_size=font_size)
         fig.tight_layout()
         return fig
 
@@ -243,7 +262,7 @@ def heatmap_summary(
     ax.set_xticks(range(len(labels)))
     ax.set_xticklabels(labels, rotation=0)
 
-    ax.set_title(title, fontsize=CHART_FONT_SIZE, fontweight="bold")
+    ax.set_title(title, fontsize=font_size, fontweight="bold")
     ax.grid(False)
 
     for index, val in np.ndenumerate(values.data):
@@ -256,7 +275,7 @@ def heatmap_summary(
         linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
         luminance = linear @ [0.2126, 0.7152, 0.0722]
         row, column = index
-        ax.text(column, row, txt, ha="center", va="center", fontsize=CHART_FONT_SIZE,
+        ax.text(column, row, txt, ha="center", va="center", fontsize=font_size,
                 color="white" if luminance < 0.179 else "black")
 
     colorbar = fig.colorbar(im, ax=ax, fraction=0.02, pad=0.02, ticks=ticks)
@@ -264,6 +283,15 @@ def heatmap_summary(
     colorbar.ax.yaxis.set_major_formatter(
         ticker.FuncFormatter(lambda value, _: format_excel(value, decimals)),
     )
-    apply_chart_typography(fig)
+    apply_chart_typography(fig, font_family=font_family, font_size=font_size)
     fig.tight_layout()
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    cell_width = ax.get_window_extent(renderer).width / len(cols)
+    cell_texts = list(ax.texts) + ax.get_xticklabels()
+    text_width = max((text.get_window_extent(renderer).width for text in cell_texts), default=0)
+    if text_width > cell_width * 0.9:
+        extra_width = (text_width / 0.9 - cell_width) * len(cols) / fig.dpi
+        fig.set_figwidth(fig.get_figwidth() + extra_width)
+        fig.tight_layout()
     return fig

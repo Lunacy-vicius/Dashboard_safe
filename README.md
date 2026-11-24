@@ -98,3 +98,15 @@ python -m unittest discover -s tests -v
 Las pruebas usan exportaciones sintéticas, no certificados ni archivos originales de
 instrumentos. Antes de usar resultados en una calificación, comparar con datos y
 cálculos de referencia.
+
+## Tipografía de las figuras
+
+En la barra lateral, junto al estilo de las gráficas, se puede elegir Arial,
+Times New Roman o DejaVu Sans y un tamaño de 6 a 24 puntos. El valor inicial es
+Arial de 11 puntos. Se aplica a títulos, ejes, leyendas, barras de color y cifras
+de los heatmaps, en la vista previa, los PNG y las imágenes del PDF.
+
+Si Arial o Times New Roman no están instaladas, se usa Liberation Sans o
+Liberation Serif, respectivamente (con DejaVu como alternativa disponible).
+La barra lateral indica la sustitución. Los cambios se aplican al modificar
+el selector o confirmar el tamaño, conservando los datos y el filtro activo.

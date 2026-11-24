@@ -22,7 +22,7 @@ from paginas.importacion import load_measurements
 from paginas.estadisticos import render as render_statistics
 from paginas.estadisticos import show_measurements
 from core.plots import (
-    CHART_FONT,
+    CHART_FONTS,
     CHART_FONT_SIZE,
     PROFILE_FIGSIZE,
     add_acceptance_limits,
@@ -30,6 +30,7 @@ from core.plots import (
     heatmap_summary,
     layout_profile_figure,
     plot_timeseries,
+    resolve_chart_font,
 )
 from core.reporting import compile_latex, render_template
 from core.sensor_order import ordered_sensors
@@ -168,6 +169,8 @@ def plot_overlay_all(
     *,
     shade_outside: bool = True,
     decimals: int = 2,
+    font_family: str = "Arial",
+    font_size: int = CHART_FONT_SIZE,
 ):
     x = df_long[(df_long["variable"] == variable) & (df_long["sensor"].isin(sensors))].copy()
     x["timestamp"] = pd.to_datetime(x["timestamp"], errors="coerce", dayfirst=True)
@@ -190,13 +193,13 @@ def plot_overlay_all(
     add_acceptance_limits(ax, x["value"], low, high, shade_outside=shade_outside, decimals=decimals)
     ax.set_xlabel("Fecha y hora")
     ax.set_ylabel(_ylabel_from_variable(variable))
-    ax.set_title(title or f"Overlay — {variable}", fontsize=CHART_FONT_SIZE)
+    ax.set_title(title or f"Overlay — {variable}", fontsize=font_size)
     ax.grid(True, alpha=0.35)
 
     tmin = x["timestamp"].min() if not x.empty else pd.NaT
     tmax = x["timestamp"].max() if not x.empty else pd.NaT
     format_time_axis(ax, tmin, tmax)
-    layout_profile_figure(fig, ax)
+    layout_profile_figure(fig, ax, font_family=font_family, font_size=font_size)
     return fig
 
 
@@ -228,8 +231,27 @@ if style_choice != "default":
     except Exception:
         pass
 
-if CHART_FONT != "Arial":
-    st.sidebar.caption(f"Gráficas en {CHART_FONT}, 11 pt. Arial no está instalada en este servidor.")
+chart_font_family = st.sidebar.selectbox(
+    "Fuente de las gráficas",
+    options=CHART_FONTS,
+    key="chart_font_family",
+    help="Se aplica a títulos, ejes, leyendas y anotaciones de gráficas y heatmaps, incluidos PNG e imágenes del PDF.",
+)
+chart_font_size = st.sidebar.number_input(
+    "Tamaño de fuente (pt)",
+    min_value=6,
+    max_value=24,
+    value=CHART_FONT_SIZE,
+    step=1,
+    key="chart_font_size",
+    help="Elige de 6 a 24 puntos. El mismo tamaño se usa en todos los textos de las figuras.",
+)
+chart_font_kwargs = {"font_family": chart_font_family, "font_size": chart_font_size}
+actual_chart_font = resolve_chart_font(chart_font_family)
+if actual_chart_font != chart_font_family:
+    st.sidebar.caption(
+        f"{chart_font_family} no está instalada aquí. Se usará {actual_chart_font} a {chart_font_size} pt."
+    )
 
 t_low = st.sidebar.number_input("Temp baja (°C)", value=18.0)
 t_high = st.sidebar.number_input("Temp alta (°C)", value=25.0)
@@ -483,6 +505,7 @@ with tab1:
                     shade_outside=shade_acceptance,
                     title=chart_title("Serie de tiempo con excursiones (sombreado)"),
                     decimals=display_decimals,
+                    **chart_font_kwargs,
                 )
                 st.pyplot(fig_ts, use_container_width=True)
                 st.download_button(
@@ -494,7 +517,11 @@ with tab1:
                 )
 
                 summ = sensor_summary(df_long, var_sel, low=low, high=high, positions=sensor_positions)
-                fig_hm = heatmap_summary(summ, variable=var_sel, low=low, high=high, title=chart_title("Heatmap resumen"), decimals=display_decimals)
+                fig_hm = heatmap_summary(
+                    summ, variable=var_sel, low=low, high=high,
+                    title=chart_title("Heatmap resumen"), decimals=display_decimals,
+                    **chart_font_kwargs,
+                )
                 st.pyplot(fig_hm, use_container_width=True)
                 st.download_button(
                     "Descargar heatmap (PNG, 300 dpi)",
@@ -599,6 +626,7 @@ with tab2:
                         high=t_high,
                         title=chart_title("Resumen de Temperatura + MKT (°C)"),
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     st.pyplot(fig_hm_t, use_container_width=True)
 
@@ -609,6 +637,7 @@ with tab2:
                         high=t_high,
                         title=chart_title("Resumen de Temperatura + MKT (°C)"),
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     hm_t_bytes = _fig_to_png_bytes(fig_hm_t_export, dpi=EXPORT_DPI)
                     plt.close(fig_hm_t_export)
@@ -640,6 +669,7 @@ with tab2:
                         high=rh_high,
                         title=chart_title("Resumen de Humedad (%HR)"),
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     st.pyplot(fig_hm_h, use_container_width=True)
 
@@ -650,6 +680,7 @@ with tab2:
                         high=rh_high,
                         title=chart_title("Resumen de Humedad (%HR)"),
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     hm_h_bytes = _fig_to_png_bytes(fig_hm_h_export, dpi=EXPORT_DPI)
                     plt.close(fig_hm_h_export)
@@ -682,6 +713,7 @@ with tab2:
                         title=chart_title("Temperatura (overlay)"),
                         figsize=PROFILE_FIGSIZE,
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     st.pyplot(fig_temp, use_container_width=True)
 
@@ -696,6 +728,7 @@ with tab2:
                         title=chart_title("Temperatura (overlay)"),
                         figsize=PROFILE_FIGSIZE,
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     temp_bytes = _fig_to_png_bytes(fig_temp_export, dpi=EXPORT_DPI)
                     plt.close(fig_temp_export)
@@ -723,6 +756,7 @@ with tab2:
                         title=chart_title("Humedad relativa (overlay)"),
                         figsize=PROFILE_FIGSIZE,
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     st.pyplot(fig_rh, use_container_width=True)
 
@@ -737,6 +771,7 @@ with tab2:
                         title=chart_title("Humedad relativa (overlay)"),
                         figsize=PROFILE_FIGSIZE,
                         decimals=display_decimals,
+                        **chart_font_kwargs,
                     )
                     rh_bytes = _fig_to_png_bytes(fig_rh_export, dpi=EXPORT_DPI)
                     plt.close(fig_rh_export)
@@ -827,6 +862,7 @@ with tab3:
                 title=chart_title(f"SMN/CONAGUA — {v_label}"),
                 figsize=PROFILE_FIGSIZE,
                 decimals=display_decimals,
+                **chart_font_kwargs,
             )
             st.pyplot(fig, use_container_width=True)
             st.download_button(
@@ -1024,6 +1060,7 @@ with tab4:
             high=t_high_,
             title=chart_title("Resumen de Temperatura + MKT (°C)"),
             decimals=display_decimals,
+            **chart_font_kwargs,
         )
     else:
         summ_h = sensor_summary(df_rep, "rh_pct", low=rh_low_, high=rh_high_, positions=sensor_positions)
@@ -1034,6 +1071,7 @@ with tab4:
             high=rh_high_,
             title=chart_title("Resumen de Humedad (%HR)"),
             decimals=display_decimals,
+            **chart_font_kwargs,
         )
 
     st.pyplot(fig_hm, use_container_width=True)
@@ -1041,9 +1079,17 @@ with tab4:
 
     # export
     if var_key == "temp_C":
-        fig_hm_export = heatmap_summary(summ_t, variable="temp_C", low=t_low_, high=t_high_, title=chart_title("Resumen de Temperatura + MKT (°C)"), decimals=display_decimals)
+        fig_hm_export = heatmap_summary(
+            summ_t, variable="temp_C", low=t_low_, high=t_high_,
+            title=chart_title("Resumen de Temperatura + MKT (°C)"), decimals=display_decimals,
+            **chart_font_kwargs,
+        )
     else:
-        fig_hm_export = heatmap_summary(summ_h, variable="rh_pct", low=rh_low_, high=rh_high_, title=chart_title("Resumen de Humedad (%HR)"), decimals=display_decimals)
+        fig_hm_export = heatmap_summary(
+            summ_h, variable="rh_pct", low=rh_low_, high=rh_high_,
+            title=chart_title("Resumen de Humedad (%HR)"), decimals=display_decimals,
+            **chart_font_kwargs,
+        )
 
     heatmap_bytes = _fig_to_png_bytes(fig_hm_export, dpi=EXPORT_DPI)
     plt.close(fig_hm_export)
@@ -1080,6 +1126,7 @@ with tab4:
         title=plot_title,
         figsize=PROFILE_FIGSIZE,
         decimals=display_decimals,
+        **chart_font_kwargs,
     )
     st.pyplot(fig_ts, use_container_width=True)
 
