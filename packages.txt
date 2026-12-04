@@ -1,7 +1,1 @@
-texlive-latex-base
-texlive-latex-recommended
-texlive-latex-extra
-texlive-fonts-recommended
-texlive-pictures
-texlive-lang-spanish
 fonts-liberation

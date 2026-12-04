@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import base64
+import hashlib
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -34,7 +37,7 @@ from core.plots import (
     plot_timeseries,
     resolve_chart_font,
 )
-from core.reporting import compile_latex, render_template
+from core.reporting import SessionReport, build_excel_report, extract_project_from_excel
 from core.sensor_order import ordered_sensors
 from core.stats import oos_intervals, sensor_summary
 from paginas.orden_sensores import edit_positions, sensor_multiselect
@@ -52,8 +55,6 @@ except Exception:
     PILImage = None
 
 
-APP_DIR = Path(__file__).parent
-TEX_TEMPLATE_PATH = APP_DIR / "report" / "template.tex.j2"
 
 VAR_LABEL = {"temp_C": "Temperatura", "rh_pct": "%HR"}
 
@@ -205,8 +206,249 @@ def plot_overlay_all(
     return fig
 
 
+# Guardado de proyectos: originales y ajustes; nunca se serializa código ejecutable.
+_PROJECT_MAX_BYTES = 64 * 1024 * 1024
+_PROJECT_KEYS = {
+    "display_decimals", "style_choice", "chart_font_family", "chart_font_size",
+    "heatmap_temp_palette", "heatmap_rh_palette", "t_low", "t_high", "rh_low", "rh_high",
+    "shade_acceptance", "chart_title_mode", "custom_chart_title", "perfil_fechas",
+    "sensor_positions", "sensor_codes", "dash_sensors_sel", "dash_shade_any",
+    "rep_sensors_sel", "stats_sensors_sel", "stats_alignment", "stats_alignment_tolerance",
+    "stats_reference_sensor", "tab1_sensor_sel", "tab1_var_sel",
+    "excel_title", "excel_equipment", "excel_notes", "smn_entities", "smn_year_min",
+    "smn_year_max", "smn_variable", "smn_rainy_q", "smn_warm_q", "smn_cold_q",
+}
+
+
+def _project_setting(key):
+    return key in _PROJECT_KEYS or (key.startswith("rep_") and key != "rep_logo_upload") or key.startswith("import::")
+
+
+def _project_encode(value):
+    if isinstance(value, (dt.datetime, pd.Timestamp, dt.date, dt.time)):
+        return {"__pt_type__": type(value).__name__, "value": value.isoformat()}
+    if isinstance(value, tuple):
+        return {"__pt_type__": "tuple", "value": [_project_encode(x) for x in value]}
+    if isinstance(value, list):
+        return [_project_encode(x) for x in value]
+    if isinstance(value, dict):
+        return {str(k): _project_encode(v) for k, v in value.items()}
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float) and np.isfinite(value):
+        return value
+    raise ValueError("Un ajuste del proyecto no se puede guardar como JSON.")
+
+
+def _project_decode(value):
+    if isinstance(value, list):
+        return [_project_decode(x) for x in value]
+    if not isinstance(value, dict):
+        return value
+    kind = value.get("__pt_type__")
+    if kind:
+        parsers = {"datetime": dt.datetime.fromisoformat, "Timestamp": pd.Timestamp,
+                   "date": dt.date.fromisoformat, "time": dt.time.fromisoformat,
+                   "tuple": lambda x: tuple(_project_decode(item) for item in x)}
+        if kind not in parsers:
+            raise ValueError("El proyecto contiene un tipo de ajuste desconocido.")
+        return parsers[kind](value["value"])
+    return {k: _project_decode(v) for k, v in value.items()}
+
+
+def _project_snapshot():
+    settings = {key: _project_encode(st.session_state[key])
+                for key in st.session_state if _project_setting(key)}
+    project = {"format": "perfiles-termicos", "version": 1,
+               "files": st.session_state.get("_project_sources", []), "settings": settings}
+    monthly = st.session_state.get("smn_monthly")
+    if isinstance(monthly, pd.DataFrame):
+        project["smn_monthly"] = monthly.to_json(orient="table", date_format="iso", index=False)
+    content = json.dumps(project, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
+    if len(content) > _PROJECT_MAX_BYTES:
+        raise ValueError("El proyecto excede el límite de 64 MiB para guardado de sesión.")
+    return content
+
+
+def _project_validate(content):
+    if len(content) > _PROJECT_MAX_BYTES:
+        raise ValueError("El proyecto excede 64 MiB.")
+    project = json.loads(content)
+    if not isinstance(project, dict) or project.get("format") != "perfiles-termicos" or project.get("version") != 1:
+        raise ValueError("Este archivo no es un proyecto compatible de Perfiles térmicos.")
+    files, settings = project.get("files"), project.get("settings")
+    if not isinstance(files, list) or not isinstance(settings, dict):
+        raise ValueError("El proyecto no contiene una lista de archivos y ajustes válida.")
+    sources = []
+    for record in files:
+        if not isinstance(record, dict) or not isinstance(record.get("name"), str):
+            raise ValueError("Hay un archivo sin nombre válido en el proyecto.")
+        data = base64.b64decode(record["data"], validate=True)
+        if hashlib.sha256(data).hexdigest() != record.get("sha256"):
+            raise ValueError(f"El contenido guardado de {record['name']} está dañado.")
+        if Path(record["name"]).suffix.lower() not in {".xls", ".xlsx", ".csv", ".txt", ".tsv"}:
+            raise ValueError("El proyecto contiene un formato de datalogger no admitido.")
+        sources.append({"name": record["name"], "data": record["data"], "sha256": record["sha256"]})
+    restored = {key: _project_decode(value) for key, value in settings.items() if _project_setting(key)}
+    if project.get("smn_monthly") is not None:
+        restored["smn_monthly"] = pd.read_json(io.StringIO(project["smn_monthly"]), orient="table")
+    return sources, restored
+
+
+def _project_restore(content):
+    # Validate everything before replacing the current profile.
+    sources, settings = _project_validate(content)
+    for key in list(st.session_state):
+        if _project_setting(key) or key in {"df_long", "df_long_raw", "heatmap_png", "timeseries_png", "smn_monthly", "_excel_export"}:
+            st.session_state.pop(key, None)
+    st.session_state.update(settings)
+    st.session_state["_project_sources"] = sources
+    st.session_state["profile_upload_set"] = tuple((r["sha256"], r["name"]) for r in sources)
+    st.session_state["_project_browser_ready"] = True
+    st.session_state["_project_uploader_epoch"] = st.session_state.get("_project_uploader_epoch", 0) + 1
+    st.session_state["sensor_positions_editor_version"] = st.session_state.get("sensor_positions_editor_version", 0) + 1
+
+
+def _remember_uploads(key):
+    st.session_state["_project_sources"] = [
+        {"name": file.name, "data": base64.b64encode(file.getvalue()).decode("ascii"),
+         "sha256": hashlib.sha256(file.getvalue()).hexdigest()}
+        for file in st.session_state.get(key, [])
+    ]
+    st.session_state["_project_browser_ready"] = True
+
+
+def _project_files():
+    files = []
+    for record in st.session_state.get("_project_sources", []):
+        file = io.BytesIO(base64.b64decode(record["data"]))
+        file.name, file.file_id = record["name"], record["sha256"]
+        files.append(file)
+    return files
+
+
+def _project_open():
+    upload = st.session_state.get("_project_open_upload")
+    if upload is not None:
+        try:
+            content = upload.getvalue()
+            if upload.name.lower().endswith(".xlsx"):
+                content = extract_project_from_excel(content)
+            _project_restore(content)
+            st.session_state["_project_notice"] = "Proyecto recuperado. Se conservan originales y ajustes."
+        except Exception as exc:
+            st.session_state["_project_error"] = f"No se pudo abrir el proyecto: {exc}"
+
+
+def _project_clear():
+    empty = json.dumps({"format": "perfiles-termicos", "version": 1, "files": [], "settings": {}}).encode()
+    _project_restore(empty)
+    st.session_state["_project_notice"] = "Perfil vaciado; puedes iniciar una nueva calificación."
+
+
+_PROJECT_JS = r'''
+export default function ({data, parentElement, setStateValue}) {
+  const status = parentElement.querySelector("[data-project-status]");
+  if (status._lastToken === data.token) return;
+  status._lastToken = data.token;
+  status.textContent = data.operation === "load" ? "Buscando sesión guardada…" : "Guardando sesión…";
+  const previous = status._queue || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    let db;
+    try {
+      db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("perfiles-termicos", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("projects");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+        request.onblocked = () => reject(new Error("Almacenamiento ocupado por otra pestaña."));
+      });
+      const projectKey = window.location.pathname;
+      const content = await new Promise((resolve, reject) => {
+        const tx = db.transaction("projects", data.operation === "load" ? "readonly" : "readwrite");
+        const store = tx.objectStore("projects");
+        const request = data.operation === "load" ? store.get(projectKey) : store.put(data.content, projectKey);
+        let value = null;
+        request.onsuccess = () => {value = request.result;};
+        tx.oncomplete = () => resolve(value);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error("Guardado interrumpido."));
+      });
+      status.textContent = data.operation === "load" ? (content ? "Sesión encontrada." : "Sin sesión anterior.") : "Sesión guardada en este navegador.";
+      setStateValue("event", {token: data.token, operation: data.operation,
+        content: data.operation === "load" ? (content || null) : null, ok: true});
+    } catch (error) {
+      status.textContent = "No se pudo guardar en este navegador. Descarga el proyecto como respaldo.";
+      setStateValue("event", {token: data.token, operation: data.operation, ok: false,
+        error: String(error.message || error)});
+    } finally {
+      if (db) db.close();
+    }
+  });
+  status._queue = task;
+}
+'''
+
+
+@st.cache_resource
+def _project_component():
+    return st.components.v2.component(
+        "perfiles_termicos_browser_project",
+        html='<div data-project-status role="status" style="font-size:0.85rem"></div>',
+        js=_PROJECT_JS,
+    )
+
+
+def _project_sidebar():
+    # Process the previous frontend response before instantiating any settings widgets.
+    event = st.session_state.get("_project_browser_bridge", {}).get("event")
+    if event and event.get("token") != st.session_state.get("_project_event_seen"):
+        st.session_state["_project_event_seen"] = event.get("token")
+        if event.get("ok"):
+            if event.get("operation") == "load" and not st.session_state.get("_project_browser_ready"):
+                if event.get("content"):
+                    try:
+                        _project_restore(event["content"].encode("utf-8"))
+                        st.session_state["_project_notice"] = "Sesión recuperada automáticamente."
+                    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+                        st.session_state["_project_error"] = f"No se pudo recuperar la sesión: {exc}"
+                st.session_state["_project_browser_ready"] = True
+        else:
+            st.session_state["_project_browser_ready"] = True
+            st.session_state["_project_error"] = "El navegador no permite guardar la sesión. Usa Descargar proyecto."
+
+    st.sidebar.subheader("Sesión y proyectos")
+    st.sidebar.caption("Guardado automático en este navegador. Para conservar una copia o cambiar de equipo, descarga el proyecto.")
+    try:
+        snapshot = _project_snapshot()
+    except (ValueError, TypeError, RecursionError) as exc:
+        st.sidebar.warning(str(exc))
+        snapshot = None
+    if snapshot is not None:
+        st.sidebar.download_button("Descargar proyecto", snapshot, "perfil_termico.ptproj",
+                                   "application/json", key="_project_download")
+    st.sidebar.file_uploader("Abrir proyecto o informe", type=["ptproj", "xlsx"], key="_project_open_upload",
+                             on_change=_project_open)
+    st.sidebar.button("Vaciar perfil guardado", on_click=_project_clear, key="_project_clear_button")
+    if notice := st.session_state.pop("_project_notice", None):
+        st.sidebar.success(notice)
+    if error := st.session_state.pop("_project_error", None):
+        st.sidebar.warning(error)
+    ready = st.session_state.get("_project_browser_ready", False)
+    if snapshot is not None:
+        payload = {"operation": "save" if ready else "load", "content": snapshot.decode("utf-8") if ready else None}
+        payload["token"] = ("save:" + hashlib.sha256(snapshot).hexdigest()) if ready else "load"
+        with st.sidebar:
+            _project_component()(data=payload, key="_project_browser_bridge", default={"event": None},
+                                 on_event_change=lambda: None)
+
+
 # ---------------- UI
 st.set_page_config(page_title="Perfiles térmicos", layout="wide")
+_project_sidebar()
+session_report = SessionReport()
 st.title("Perfiles térmicos")
 
 display_decimals = st.radio(
@@ -225,6 +467,7 @@ style_choice = st.sidebar.selectbox(
     "Estilo (Matplotlib)",
     ["default"] + styles,
     index=(["default"] + styles).index("bmh") if "bmh" in (["default"] + styles) else 0,
+    key="style_choice",
 )
 plt.rcdefaults()
 if style_choice != "default":
@@ -237,7 +480,7 @@ chart_font_family = st.sidebar.selectbox(
     "Fuente de las gráficas",
     options=CHART_FONTS,
     key="chart_font_family",
-    help="Se aplica a títulos, ejes, leyendas y anotaciones de gráficas y heatmaps, incluidos PNG e imágenes del PDF.",
+    help="Se aplica a títulos, ejes, leyendas y anotaciones de gráficas y heatmaps, incluidos los PNG y el informe Excel.",
 )
 chart_font_size = st.sidebar.number_input(
     "Tamaño de fuente (pt)",
@@ -272,13 +515,14 @@ heatmap_rh_palette = st.sidebar.selectbox(
 )
 heatmap_palettes = {"temp_C": heatmap_temp_palette, "rh_pct": heatmap_rh_palette}
 
-t_low = st.sidebar.number_input("Temp baja (°C)", value=18.0)
-t_high = st.sidebar.number_input("Temp alta (°C)", value=25.0)
-rh_low = st.sidebar.number_input("HR baja (%)", value=30.0)
-rh_high = st.sidebar.number_input("HR alta (%)", value=65.0)
+t_low = st.sidebar.number_input("Temp baja (°C)", value=18.0, key="t_low")
+t_high = st.sidebar.number_input("Temp alta (°C)", value=25.0, key="t_high")
+rh_low = st.sidebar.number_input("HR baja (%)", value=30.0, key="rh_low")
+rh_high = st.sidebar.number_input("HR alta (%)", value=65.0, key="rh_high")
 shade_acceptance = st.sidebar.checkbox(
     "Sombrear zonas fuera de límites",
     value=True,
+    key="shade_acceptance",
     help="Colorea las franjas por debajo y por encima de los límites de aceptación.",
 )
 if t_low >= t_high or rh_low >= rh_high:
@@ -294,7 +538,7 @@ chart_title_mode = st.sidebar.selectbox(
     "Título de las gráficas",
     ["Predeterminado", "Personalizado", "Sin título"],
     key="chart_title_mode",
-    help="Se aplica a las gráficas y mapas de calor de la app, los PNG y las imágenes del PDF.",
+    help="Se aplica a las gráficas y mapas de calor de la app, los PNG y las imágenes del informe Excel.",
 )
 custom_chart_title = st.sidebar.text_input(
     "Escribe el título",
@@ -313,7 +557,7 @@ def chart_title(default: str) -> str:
     # A space reserves the title area and bypasses the plot functions' default text.
     return " "
 
-tab1, tab2, tab_stats, tab3, tab4 = st.tabs(["1) Dataloggers", "2) Dashboard", "3) Estadísticos", "4) CONAGUA (SMN mensual)", "5) Reporte PDF"])
+tab1, tab2, tab_stats, tab3, tab4 = st.tabs(["1) Dataloggers", "2) Dashboard", "3) Estadísticos", "4) CONAGUA (SMN mensual)", "5) Informe Excel"])
 
 
 # ==========================
@@ -324,11 +568,18 @@ sensor_positions: dict[str, int] = {}
 with tab1:
     st.subheader("Carga automática de dataloggers")
 
-    files = st.file_uploader(
+    uploader_key = f"_logger_uploads_{st.session_state.get("_project_uploader_epoch", 0)}"
+    uploaded_files = st.file_uploader(
         "Sube tus archivos Testo, HUATO o Elitech (puedes combinar marcas)",
         type=["xls", "xlsx", "csv", "txt", "tsv"],
         accept_multiple_files=True,
+        key=uploader_key,
+        on_change=_remember_uploads,
+        args=(uploader_key,),
     )
+    files = _project_files()
+    if files and not uploaded_files:
+        st.caption("Archivos recuperados: " + ", ".join(file.name for file in files))
 
     # Rebuild data on every run; never retain results of removed or failed uploads.
     for data_key in ("df_long", "df_long_raw", "heatmap_png", "timeseries_png"):
@@ -364,6 +615,8 @@ with tab1:
                         st.info("La hoja seleccionada no contiene celdas de datos.")
                     else:
                         st.dataframe(df_preview, use_container_width=True)
+                        session_report.add_table("vista_original", "Vista previa original", "Dataloggers",
+                                                 df_preview, raw=True, note=f"{fobj.name}, hoja {tab_sel}. Hasta 120 filas.")
 
                 # Imágenes embebidas + descarga (si aplica)
                 if extract_images_from_sheet_xlsx is not None:
@@ -375,6 +628,8 @@ with tab1:
                     if imgs:
                         st.markdown("#### Imágenes embebidas detectadas")
                         for i, im in enumerate(imgs, start=1):
+                            session_report.add_image(f"original_{i}", f"Imagen original {i}",
+                                                     "Archivo original", _pil_to_png_bytes(im))
                             st.image(im, caption=f"{tab_sel} — Imagen {i}", use_container_width=True)
 
                             if PILImage is not None:
@@ -394,11 +649,12 @@ with tab1:
                         st.caption("No se detectaron imágenes embebidas en esa hoja (o el archivo no es .xlsx).")
 
         st.markdown("### Archivos cargados")
-        df_long_list, meta_rows = load_measurements(files)
+        df_long_list, meta_rows = load_measurements(files, capture=session_report)
         if df_long_list:
             combined = pd.concat(df_long_list, ignore_index=True)
             if combined.duplicated(["timestamp", "sensor", "variable"]).any():
                 st.error("Hay lecturas repetidas entre archivos para el mismo sensor, variable y fecha. Revisa identificadores y archivos solapados.")
+                session_report.add_note("No se procesó el perfil: hay lecturas duplicadas entre archivos.")
                 df_long_list = []
 
         if not df_long_list:
@@ -409,6 +665,7 @@ with tab1:
             # ------------------------------------------------------------
             df_long_raw = pd.concat(df_long_list, ignore_index=True)
             if len(df_long_list) < len(files):
+                session_report.add_note(f"Perfil parcial: {len(df_long_list)} de {len(files)} archivos incluidos.")
                 st.warning(f"Perfil parcial: {len(df_long_list)} de {len(files)} archivos incluidos.")
             upload_set = tuple((getattr(file, "file_id", None), file.name) for file in files)
             if st.session_state.get("profile_upload_set") != upload_set:
@@ -416,6 +673,7 @@ with tab1:
                 st.session_state.pop("sensor_positions", None)
                 st.session_state.pop("sensor_codes", None)
                 st.session_state.pop("stats_reference_sensor", None)
+                st.session_state.pop("stats_sensors_sel", None)
                 st.session_state.pop("dash_sensors_sel", None)
                 st.session_state.pop("rep_sensors_sel", None)
                 version = st.session_state.get("sensor_positions_editor_version", 0)
@@ -474,6 +732,16 @@ with tab1:
                 ["timestamp", "sensor"],
                 key=lambda column: column.map(rank) if column.name == "sensor" else column,
             )
+            session_report.add_table("datos_sin_filtro", "Datos sin filtro", "Dataloggers", raw_table, raw=True)
+            session_report.add_table("datos_analizados", "Datos analizados", "Dataloggers",
+                                     raw_table[raw_table["timestamp"].isin(df_long["timestamp"])], raw=True)
+            assignments = df_long_raw[["sensor", "marca", "archivo_origen", "sensor_origen"]].drop_duplicates()
+            assignments = assignments.assign(
+                posición=assignments["sensor"].map(sensor_positions),
+                código=assignments["sensor"].map(lambda sensor: st.session_state.get("sensor_codes", {}).get(sensor, sensor)),
+            ).sort_values("posición")
+            session_report.add_table("sensores", "Identificación de sensores", "Dataloggers", assignments)
+            session_report.add_table("importacion", "Diagnóstico de importación", "Dataloggers", pd.DataFrame(meta_rows))
             st.download_button(
                 "Descargar datos estandarizados (sin filtro)",
                 raw_table.to_csv(index=False).encode("utf-8-sig"),
@@ -501,9 +769,13 @@ with tab1:
                 with cA:
                     sensor_sel = st.selectbox("Sensor", sensors, key="tab1_sensor_sel")
                 with cB:
+                    sensor_variables = sorted(df_long.loc[df_long["sensor"].eq(sensor_sel), "variable"].unique())
+                    if st.session_state.get("tab1_var_sel") not in sensor_variables:
+                        st.session_state.pop("tab1_var_sel", None)
                     var_sel = st.selectbox(
                         "Variable",
-                        variables,
+                        sensor_variables,
+                        index=sensor_variables.index("temp_C") if "temp_C" in sensor_variables else 0,
                         format_func=lambda v: VAR_LABEL.get(v, v),
                         key="tab1_var_sel",
                     )
@@ -527,9 +799,14 @@ with tab1:
                     **chart_font_kwargs,
                 )
                 st.pyplot(fig_ts, use_container_width=True)
+                tab1_ts_bytes = _fig_to_png_bytes(fig_ts, dpi=300)
+                session_report.add_image("datalogger_serie", "Serie del sensor seleccionado", "Dataloggers", tab1_ts_bytes)
+                session_report.add_table("datalogger_excursiones", "Intervalos fuera de límites", "Dataloggers",
+                                         pd.DataFrame(intervals, columns=["Inicio", "Fin"]), raw=True,
+                                         note=f"Sensor {sensor_sel}; variable {VAR_LABEL.get(var_sel, var_sel)}.")
                 st.download_button(
                     "Descargar gráfica (PNG, 300 dpi)",
-                    data=_fig_to_png_bytes(fig_ts, dpi=300),
+                    data=tab1_ts_bytes,
                     file_name=f"timeseries_{sensor_sel}_{var_sel}_300dpi.png",
                     mime="image/png",
                     key="dl_tab1_ts",
@@ -543,17 +820,19 @@ with tab1:
                     **chart_font_kwargs,
                 )
                 st.pyplot(fig_hm, use_container_width=True)
+                tab1_hm_bytes = _fig_to_png_bytes(fig_hm, dpi=300)
+                session_report.add_image("datalogger_heatmap", "Heatmap de Dataloggers", "Dataloggers", tab1_hm_bytes)
+                session_report.add_table("datalogger_resumen", "Resumen de Dataloggers", "Dataloggers", summ)
                 st.download_button(
                     "Descargar heatmap (PNG, 300 dpi)",
-                    data=_fig_to_png_bytes(fig_hm, dpi=300),
+                    data=tab1_hm_bytes,
                     file_name=f"heatmap_{var_sel}_300dpi.png",
                     mime="image/png",
                     key="dl_tab1_hm",
                 )
 
-                # Para el PDF
-                st.session_state["heatmap_png"] = _fig_to_png_bytes(fig_hm, dpi=300)
-                st.session_state["timeseries_png"] = _fig_to_png_bytes(fig_ts, dpi=300)
+                plt.close(fig_ts)
+                plt.close(fig_hm)
 
 # ==========================
 # TAB 2: Dashboard
@@ -622,6 +901,13 @@ with tab2:
                 kcols[4].metric("HR prom (%)", "N/D")
                 kcols[5].metric("HR máx (%)", "N/D")
 
+            dashboard_kpis = pd.DataFrame([
+                {"Variable": name, "Mínimo": values[0], "Promedio": values[1], "Máximo": values[2]}
+                for name, values in [("Temperatura (°C)", temp_k), ("Humedad relativa (%)", rh_k)]
+                if values is not None
+            ])
+            session_report.add_table("dashboard_kpis", "Indicadores Dashboard", "Dashboard", dashboard_kpis)
+
             st.divider()
 
             # ===========================
@@ -640,6 +926,8 @@ with tab2:
                         positions=sensor_positions,
                     )
 
+                    session_report.add_table("dashboard_resumen_t", "Resumen Dashboard temperatura", "Dashboard", summ_t)
+
                     fig_hm_t = heatmap_summary(
                         summ_t,
                         variable="temp_C",
@@ -652,18 +940,9 @@ with tab2:
                     )
                     st.pyplot(fig_hm_t, use_container_width=True)
 
-                    fig_hm_t_export = heatmap_summary(
-                        summ_t,
-                        variable="temp_C",
-                        low=t_low,
-                        high=t_high,
-                        title=chart_title("Resumen de Temperatura + MKT (°C)"),
-                        decimals=display_decimals,
-                        palette_name=heatmap_palettes["temp_C"],
-                        **chart_font_kwargs,
-                    )
-                    hm_t_bytes = _fig_to_png_bytes(fig_hm_t_export, dpi=EXPORT_DPI)
-                    plt.close(fig_hm_t_export)
+                    hm_t_bytes = _fig_to_png_bytes(fig_hm_t, dpi=EXPORT_DPI)
+                    session_report.add_image("dashboard_heatmap_t", "Heatmap de temperatura", "Dashboard", hm_t_bytes)
+                    plt.close(fig_hm_t)
 
                     st.download_button(
                         "Descargar Heatmap Temp (PNG, 300 dpi, grande)",
@@ -685,6 +964,8 @@ with tab2:
                         positions=sensor_positions,
                     )
 
+                    session_report.add_table("dashboard_resumen_hr", "Resumen Dashboard humedad", "Dashboard", summ_h)
+
                     fig_hm_h = heatmap_summary(
                         summ_h,
                         variable="rh_pct",
@@ -697,18 +978,9 @@ with tab2:
                     )
                     st.pyplot(fig_hm_h, use_container_width=True)
 
-                    fig_hm_h_export = heatmap_summary(
-                        summ_h,
-                        variable="rh_pct",
-                        low=rh_low,
-                        high=rh_high,
-                        title=chart_title("Resumen de Humedad (%HR)"),
-                        decimals=display_decimals,
-                        palette_name=heatmap_palettes["rh_pct"],
-                        **chart_font_kwargs,
-                    )
-                    hm_h_bytes = _fig_to_png_bytes(fig_hm_h_export, dpi=EXPORT_DPI)
-                    plt.close(fig_hm_h_export)
+                    hm_h_bytes = _fig_to_png_bytes(fig_hm_h, dpi=EXPORT_DPI)
+                    session_report.add_image("dashboard_heatmap_hr", "Heatmap de humedad", "Dashboard", hm_h_bytes)
+                    plt.close(fig_hm_h)
 
                     st.download_button(
                         "Descargar Heatmap HR (PNG, 300 dpi, grande)",
@@ -742,21 +1014,9 @@ with tab2:
                     )
                     st.pyplot(fig_temp, use_container_width=True)
 
-                    fig_temp_export = plot_overlay_all(
-                        df_long=df_long,
-                        sensors=sensors_sel,
-                        variable="temp_C",
-                        low=t_low,
-                        high=t_high,
-                        shade_any_oos=shade_any,
-                        shade_outside=shade_acceptance,
-                        title=chart_title("Temperatura (overlay)"),
-                        figsize=PROFILE_FIGSIZE,
-                        decimals=display_decimals,
-                        **chart_font_kwargs,
-                    )
-                    temp_bytes = _fig_to_png_bytes(fig_temp_export, dpi=EXPORT_DPI)
-                    plt.close(fig_temp_export)
+                    temp_bytes = _fig_to_png_bytes(fig_temp, dpi=EXPORT_DPI)
+                    session_report.add_image("dashboard_serie_t", "Perfil de temperatura", "Dashboard", temp_bytes)
+                    plt.close(fig_temp)
 
                     st.download_button(
                         "Descargar Temperatura (PNG, 300 dpi, grande)",
@@ -785,21 +1045,9 @@ with tab2:
                     )
                     st.pyplot(fig_rh, use_container_width=True)
 
-                    fig_rh_export = plot_overlay_all(
-                        df_long=df_long,
-                        sensors=sensors_sel,
-                        variable="rh_pct",
-                        low=rh_low,
-                        high=rh_high,
-                        shade_any_oos=shade_any,
-                        shade_outside=shade_acceptance,
-                        title=chart_title("Humedad relativa (overlay)"),
-                        figsize=PROFILE_FIGSIZE,
-                        decimals=display_decimals,
-                        **chart_font_kwargs,
-                    )
-                    rh_bytes = _fig_to_png_bytes(fig_rh_export, dpi=EXPORT_DPI)
-                    plt.close(fig_rh_export)
+                    rh_bytes = _fig_to_png_bytes(fig_rh, dpi=EXPORT_DPI)
+                    session_report.add_image("dashboard_serie_hr", "Perfil de humedad", "Dashboard", rh_bytes)
+                    plt.close(fig_rh)
 
                     st.download_button(
                         "Descargar Humedad (PNG, 300 dpi, grande)",
@@ -818,6 +1066,7 @@ with tab_stats:
     render_statistics(
         st.session_state.get("df_long"), t_low, t_high, rh_low, rh_high,
         positions=sensor_positions, sensor_codes=st.session_state.get("sensor_codes"), decimals=display_decimals,
+        capture=session_report,
     )
 
 with tab3:
@@ -838,6 +1087,8 @@ with tab3:
     dfm = st.session_state.get("smn_monthly")
     if dfm is not None:
         show_measurements(dfm.head(30), display_decimals)
+        session_report.add_table("smn_todos", "CONAGUA datos mensuales", "CONAGUA", dfm, raw=True,
+                                 note="Dataset completo cargado; la vista previa muestra hasta 30 filas.")
 
         entidades = list_entidades(dfm)
         years = dfm["year"].dropna().astype(int)
@@ -849,11 +1100,12 @@ with tab3:
                 "Entidad(es)",
                 entidades,
                 default=["CIUDAD DE MEXICO"] if "CIUDAD DE MEXICO" in entidades else entidades[:1],
+                key="smn_entities",
             )
         with c2:
-            year_min = st.number_input("Año inicial", value=y_min, min_value=y_min, max_value=y_max)
+            year_min = st.number_input("Año inicial", value=y_min, min_value=y_min, max_value=y_max, key="smn_year_min")
         with c3:
-            year_max = st.number_input("Año final", value=y_max, min_value=y_min, max_value=y_max)
+            year_max = st.number_input("Año final", value=y_max, min_value=y_min, max_value=y_max, key="smn_year_max")
 
         var_map = {
             "Temperatura mínima (°C)": ("tmin_c", "t_min_c"),
@@ -861,10 +1113,11 @@ with tab3:
             "Temperatura máxima (°C)": ("tmax_c", "t_max_c"),
             "Precipitación (mm)": ("precip_mm", "precip_mm"),
         }
-        v_label = st.selectbox("Variable a graficar", list(var_map.keys()), index=1)
+        v_label = st.selectbox("Variable a graficar", list(var_map.keys()), index=1, key="smn_variable")
         var_key, col = var_map[v_label]
 
         x = filter_summaries(dfm, ent_sel, int(year_min), int(year_max))
+        session_report.add_table("smn_filtrado", "CONAGUA selección", "CONAGUA", x, raw=True)
         if x.empty:
             st.warning("No hay datos para ese filtro.")
         else:
@@ -890,17 +1143,20 @@ with tab3:
                 **chart_font_kwargs,
             )
             st.pyplot(fig, use_container_width=True)
+            conagua_png = _fig_to_png_bytes(fig, dpi=300)
+            session_report.add_image("conagua", "Gráfica CONAGUA", "CONAGUA", conagua_png)
+            plt.close(fig)
             st.download_button(
                 "Descargar gráfica CONAGUA (PNG, 300 dpi)",
-                data=_fig_to_png_bytes(fig, dpi=300),
+                data=conagua_png,
                 file_name=f"conagua_{var_key}_{year_min}_{year_max}.png",
                 mime="image/png",
             )
 
             st.markdown("### Climatología mensual y clasificación de temporadas")
-            rainy_q = st.slider("Cuantil 'lluviosa' (precipitación)", 0.50, 0.95, 0.75, 0.01)
-            warm_q = st.slider("Cuantil 'cálida' (T media)", 0.50, 0.95, 0.75, 0.01)
-            cold_q = st.slider("Cuantil 'fría' (T media)", 0.05, 0.50, 0.25, 0.01)
+            rainy_q = st.slider("Cuantil 'lluviosa' (precipitación)", 0.50, 0.95, 0.75, 0.01, key="smn_rainy_q")
+            warm_q = st.slider("Cuantil 'cálida' (T media)", 0.50, 0.95, 0.75, 0.01, key="smn_warm_q")
+            cold_q = st.slider("Cuantil 'fría' (T media)", 0.05, 0.50, 0.25, 0.01, key="smn_cold_q")
 
             clim = monthly_climatology(dfm, baseline_years=(1991, 2020), entidades=ent_sel if ent_sel else None)
             lab = classify_seasons(clim, rainy_q=rainy_q, warm_q=warm_q, cold_q=cold_q)
@@ -911,423 +1167,87 @@ with tab3:
                 lab_view = lab.copy()
 
             show_measurements(lab_view, display_decimals)
+            session_report.add_table("smn_climatologia", "Climatología y temporadas", "CONAGUA", lab_view)
+            session_report.add_note("CONAGUA: climatología base 1991–2020; temporadas definidas por los cuantiles seleccionados.")
 
 
 # ==========================
-# TAB 4: Reporte PDF
-# ==========================
-# ==========================
-# TAB 4: Reporte PDF
+# TAB 5: Informe Excel
 # ==========================
 with tab4:
-    st.header("Reporte PDF (LaTeX)")
+    st.header("Informe Excel")
+    st.caption("Descarga las tablas de esta sesión, los datos sin filtro y analizados, "
+               "los ajustes y las imágenes de las gráficas y los heatmaps.")
+    report_title = st.text_input("Título del informe", value="Informe de perfiles térmicos", key="excel_title")
+    equipment = st.text_input("Equipo o estudio (opcional)", key="excel_equipment")
+    observations = st.text_area("Observaciones (opcional)", key="excel_notes")
+    settings_rows = [
+        ("Equipo o estudio", equipment), ("Observaciones", observations),
+        ("Temperatura baja (°C)", t_low), ("Temperatura alta (°C)", t_high),
+        ("Humedad baja (%)", rh_low), ("Humedad alta (%)", rh_high),
+        ("Decimales", display_decimals), ("Estilo de gráficas", style_choice),
+        ("Fuente elegida", chart_font_family), ("Fuente disponible", actual_chart_font),
+        ("Tamaño de fuente (pt)", chart_font_size),
+        ("Paleta temperatura", heatmap_temp_palette), ("Paleta humedad", heatmap_rh_palette),
+        ("Modo de título", chart_title_mode), ("Título de gráficas", custom_chart_title),
+        ("Sombrear fuera de límites", shade_acceptance),
+        ("Sensores Dashboard", st.session_state.get("dash_sensors_sel", [])),
+        ("Sensores Estadísticos", st.session_state.get("stats_sensors_sel", [])),
+        ("Referencia", st.session_state.get("stats_reference_sensor")),
+        ("Coincidencia de lecturas", st.session_state.get("stats_alignment", "Fecha y hora exactas")),
+        ("Tolerancia (s)", st.session_state.get("stats_alignment_tolerance", 0)
+         if st.session_state.get("stats_alignment") == "Mismo minuto con tolerancia" else 0),
+        ("Sensor mostrado en Dataloggers", st.session_state.get("tab1_sensor_sel")),
+        ("Variable mostrada en Dataloggers", st.session_state.get("tab1_var_sel")),
+        ("Sombrear tiempos fuera de rango", st.session_state.get("dash_shade_any", True)),
+    ]
+    period_data = st.session_state.get("df_long")
+    if period_data is not None and not period_data.empty:
+        start, end = st.session_state.get("perfil_fechas", (
+            period_data["timestamp"].min().floor("min"), period_data["timestamp"].max().floor("min")))
+        settings_rows += [("Inicio del filtro", start), ("Fin del filtro", end)]
+    if st.session_state.get("smn_monthly") is not None:
+        settings_rows += [(key, st.session_state.get(key)) for key in [
+            "smn_entities", "smn_year_min", "smn_year_max", "smn_variable",
+            "smn_rainy_q", "smn_warm_q", "smn_cold_q"]]
+    content_available = bool(session_report.tables or session_report.figures)
+    session_report.add_table("configuracion", "Configuración del análisis", "Sesión",
+                             pd.DataFrame(settings_rows, columns=["Parámetro", "Valor"]), raw=True)
+    with st.expander("Contenido del informe"):
+        st.dataframe(session_report.inventory(), hide_index=True, width="stretch")
+    st.caption("Las tablas se guardan como valores del análisis, con fechas y números editables. "
+               "Las figuras son imágenes PNG con el diseño elegido. El informe no guarda el historial "
+               "de cambios de filtros. Puedes volver a abrirlo desde «Abrir proyecto o informe» para "
+               "retomar el análisis original; editar celdas en Excel no modifica ese respaldo.")
 
-    import numpy as np
-    import pandas as pd
-    import datetime as dt
-    import matplotlib.pyplot as plt
-
-    # ============================================================
-    # REQUISITOS (ya existen en tu app.py)
-    # - sensor_summary(df_long_subset, variable, low, high) -> DataFrame resumen (incluye MKT si variable=temp_C)
-    # - heatmap_summary(summary_df, variable, low, high, title) -> matplotlib.figure.Figure
-    # - _fig_to_png_bytes(fig, dpi=300) -> bytes PNG
-    # - render_template(template_str, ctx) -> str (jinja2)
-    # - compile_latex(tex_str, assets_dict) -> obj con pdf_bytes / tex / build_log
-    # - TEX_TEMPLATE_PATH, APP_DIR
-    # ============================================================
-
-    df_long = st.session_state.get("df_long")
-    if df_long is None or df_long.empty:
-        st.warning("Primero procesa datos en TAB1 (Dataloggers).")
-        st.stop()
-
-    # ----------------------------
-    # Selección de sensores
-    # ----------------------------
-    sensors_all = ordered_sensors(df_long["sensor"].dropna().unique(), sensor_positions)
-    dashboard_selection = st.session_state.get("dash_sensors_sel", sensors_all)
-    default_sel = ordered_sensors(
-        (sensor for sensor in dashboard_selection if sensor in sensors_all), sensor_positions,
-    )
-    sensors_sel = sensor_multiselect(
-        "Sensores incluidos en el reporte", sensors_all, default_sel, "rep_sensors_sel", sensor_positions,
-    )
-    if not sensors_sel:
-        st.error("Selecciona al menos un sensor para generar el reporte.")
-        st.stop()
-
-    variables = sorted(df_long["variable"].dropna().unique().tolist())
-    has_temp = "temp_C" in variables
-    has_rh = "rh_pct" in variables
-
-    if not (has_temp or has_rh):
-        st.error("No hay variables reconocidas (temp_C / rh_pct) en df_long.")
-        st.stop()
-
-    # ----------------------------
-    # Variable para reporte
-    # ----------------------------
-    opts = []
-    if has_temp:
-        opts.append(("temp_C", "Temperatura"))
-    if has_rh:
-        opts.append(("rh_pct", "%HR"))
-
-    var_pair = st.selectbox(
-        "Variable para tabla (y para el reporte)",
-        options=opts,
-        index=0,
-        format_func=lambda x: x[1],
-        key="rep_var_pair",
-    )
-    var_key = var_pair[0]
-
-    # ============================================================
-    # PARÁMETROS DE ACEPTACIÓN (ÚNICA FUENTE = SIDEBAR GLOBAL)
-    # NO se piden aquí. Se usan EXACTAMENTE los del sidebar:
-    # t_low, t_high, rh_low, rh_high, style_choice
-    # ============================================================
     try:
-        t_low_ = float(t_low)
-        t_high_ = float(t_high)
-        rh_low_ = float(rh_low)
-        rh_high_ = float(rh_high)
-    except Exception:
-        st.error("Los parámetros del sidebar no son numéricos. Revisa 'Estilo y parámetros de aceptación'.")
-        st.stop()
-
-    if var_key == "temp_C":
-        if not np.isfinite(t_low_) or not np.isfinite(t_high_):
-            st.error("Límites de Temperatura inválidos. Revisa el sidebar.")
-            st.stop()
-        if t_high_ <= t_low_:
-            st.error("Temp alta debe ser mayor que Temp baja. Revisa el sidebar.")
-            st.stop()
-        low, high = t_low_, t_high_
-    else:
-        if not np.isfinite(rh_high_):
-            st.error("Límite de Humedad inválido. Revisa el sidebar.")
-            st.stop()
-        low, high = rh_low_, rh_high_
-
-    # Aplica el mismo estilo elegido en el sidebar (sin tocar nada fuera de TAB4)
-    if style_choice != "default":
+        project_backup = _project_snapshot()
+    except (ValueError, TypeError, RecursionError) as exc:
+        project_backup = None
+        session_report.add_note(f"Recuperación del proyecto no incluida: {exc}")
+        st.warning(f"Se exportarán resultados e imágenes, pero no el respaldo para recuperar la sesión: {exc}")
+    options = {"title": report_title.strip() or "Informe de perfiles térmicos",
+               "decimals": display_decimals, "font_family": chart_font_family}
+    report_key = session_report.fingerprint(project_backup or b"", **options)
+    previous = st.session_state.get("_excel_export")
+    if previous and previous["key"] != report_key:
+        st.session_state.pop("_excel_export", None)
+        st.info("El análisis cambió. Genera el informe de nuevo para incluir los resultados actuales.")
+    if not content_available:
+        st.info("Primero carga datos de sensores o CONAGUA para generar el informe.")
+    if st.button("Generar informe Excel", type="primary", disabled=not content_available, key="_excel_generate"):
         try:
-            plt.style.use(style_choice)
-        except Exception:
-            pass
-
-    # ----------------------------
-    # Encabezado / metadatos (SAFE)
-    # ----------------------------
-    st.subheader("Encabezado")
-
-    nombre_prueba = st.text_input(
-        "PQ.XX Nombre de la prueba (centrado en el cuerpo)",
-        value="PQ.XX Nombre de la prueba",
-        key="rep_nombre_prueba",
-    )
-
-    clase_doc = st.selectbox(
-        "Clase de documento",
-        ["PROTOCOLO PQ", "PROTOCOLO OQ", "PROTOCOLO IQ", "PROTOCOLO DQ"],
-        index=0,
-        key="rep_clase_doc",
-    )
-
-    aplicacion = st.text_input("Aplicación", value="PH-LB", key="rep_aplicacion")
-    formato_id = st.text_input("Clave/Formato (celda izquierda)", value="PQ.08 A", key="rep_formato_id")
-    codigo = st.text_input("Código", value="PH-VAL-LB-XX-XX-XX-XX", key="rep_codigo")
-    fecha_txt = st.text_input("Fecha (texto)", value=dt.datetime.now().strftime("%b-%y"), key="rep_fecha_txt")
-    pagina_txt = st.text_input("Página (texto)", value="\\thepage de \\pageref{LastPage}", key="rep_pagina_txt")
-    sustituye_a = st.text_input("Sustituye a", value="PH-VAL-LB-21-25-PQ-P", key="rep_sustituye")
-
-    titulo_reporte = st.text_input(
-        "Título del reporte",
-        value="Reporte de monitoreo (Temperatura / Humedad relativa)",
-        key="rep_titulo_reporte",
-    )
-    subtitulo_reporte = st.text_input(
-        "Subtítulo",
-        value="Centro de Mezclas SAFE — Perfil térmico",
-        key="rep_subtitulo_reporte",
-    )
-
-    st.divider()
-
-    # ----------------------------
-    # Logo SAFE
-    # ----------------------------
-    st.subheader("Logo SAFE")
-    logo_upload = st.file_uploader("Logo SAFE (PNG)", type=["png"], key="rep_logo_upload")
-
-    # ----------------------------
-    # Subset por sensores seleccionados
-    # ----------------------------
-    df_rep = df_long[df_long["sensor"].isin(sensors_sel)].copy()
-
-    # ======================================================================
-    # HEATMAP (mismo enfoque TAB2: sensor_summary + heatmap_summary)
-    # ======================================================================
-    st.subheader("Heatmap (para el reporte)")
-
-    EXPORT_DPI = 300
-
-    heatmap_bytes = None
-
-    if var_key == "temp_C":
-        summ_t = sensor_summary(df_rep, "temp_C", low=t_low_, high=t_high_, positions=sensor_positions)
-        fig_hm = heatmap_summary(
-            summ_t,
-            variable="temp_C",
-            low=t_low_,
-            high=t_high_,
-            title=chart_title("Resumen de Temperatura + MKT (°C)"),
-            decimals=display_decimals,
-            palette_name=heatmap_palettes["temp_C"],
-            **chart_font_kwargs,
-        )
-    else:
-        summ_h = sensor_summary(df_rep, "rh_pct", low=rh_low_, high=rh_high_, positions=sensor_positions)
-        fig_hm = heatmap_summary(
-            summ_h,
-            variable="rh_pct",
-            low=rh_low_,
-            high=rh_high_,
-            title=chart_title("Resumen de Humedad (%HR)"),
-            decimals=display_decimals,
-            palette_name=heatmap_palettes["rh_pct"],
-            **chart_font_kwargs,
-        )
-
-    st.pyplot(fig_hm, use_container_width=True)
-    plt.close(fig_hm)
-
-    # export
-    if var_key == "temp_C":
-        fig_hm_export = heatmap_summary(
-            summ_t, variable="temp_C", low=t_low_, high=t_high_,
-            title=chart_title("Resumen de Temperatura + MKT (°C)"), decimals=display_decimals,
-            palette_name=heatmap_palettes["temp_C"],
-            **chart_font_kwargs,
-        )
-    else:
-        fig_hm_export = heatmap_summary(
-            summ_h, variable="rh_pct", low=rh_low_, high=rh_high_,
-            title=chart_title("Resumen de Humedad (%HR)"), decimals=display_decimals,
-            palette_name=heatmap_palettes["rh_pct"],
-            **chart_font_kwargs,
-        )
-
-    heatmap_bytes = _fig_to_png_bytes(fig_hm_export, dpi=EXPORT_DPI)
-    plt.close(fig_hm_export)
-
-    st.download_button(
-        "Descargar Heatmap (PNG, 300 dpi)",
-        data=heatmap_bytes,
-        file_name=("reporte_heatmap_temp_mkt_300dpi.png" if var_key == "temp_C" else "reporte_heatmap_hr_300dpi.png"),
-        mime="image/png",
-        key="dl_rep_hm",
-    )
-
-    st.divider()
-
-    # ======================================================================
-    # GRÁFICA TODOS LOS SENSORES (overlay) para el reporte
-    # ======================================================================
-    st.subheader("Gráfica (todos los sensores) para el reporte")
-
-    plot_title = chart_title(
-        "Perfil de temperatura: (todos los sensores)"
-        if var_key == "temp_C" else "Perfil de humedad relativa: (todos los sensores)"
-    )
-
-    # Reutiliza tu función overlay (misma que TAB2)
-    fig_ts = plot_overlay_all(
-        df_long=df_long,               # intencional: usa TODO el df_long filtrado por tiempo (como TAB2)
-        sensors=sensors_sel,
-        variable=var_key,
-        low=low,
-        high=high,
-        shade_any_oos=True,
-        shade_outside=shade_acceptance,
-        title=plot_title,
-        figsize=PROFILE_FIGSIZE,
-        decimals=display_decimals,
-        **chart_font_kwargs,
-    )
-    st.pyplot(fig_ts, use_container_width=True)
-
-    timeseries_bytes = _fig_to_png_bytes(fig_ts, dpi=300)
-    plt.close(fig_ts)
-
-    st.download_button(
-        "Descargar gráfica (PNG, 300 dpi)",
-        data=timeseries_bytes,
-        file_name=("reporte_grafica_temperatura_300dpi.png" if var_key == "temp_C" else "reporte_grafica_hr_300dpi.png"),
-        mime="image/png",
-        key="dl_rep_ts",
-    )
-
-    st.divider()
-
-    # ======================================================================
-    # Datos crudos (tabla para LaTeX)
-    # ======================================================================
-    st.subheader("Datos crudos")
-
-    max_rows = st.number_input(
-        "Máximo de filas en tabla (ahorra hojas)",
-        min_value=30,
-        max_value=5000,
-        value=200,
-        step=10,
-        key="rep_table_maxrows",
-    )
-
-    gran = st.selectbox(
-        "Granularidad (reduce filas)",
-        ["1 min", "5 min", "10 min", "15 min"],
-        index=0,
-        key="rep_table_gran",
-    )
-    gran_rule = {"1 min": "1min", "5 min": "5min", "10 min": "10min", "15 min": "15min"}[gran]
-
-    # Tabla a partir de df_rep (variable elegida)
-    df_plot = df_rep[df_rep["variable"] == var_key].copy()
-    df_plot["timestamp"] = pd.to_datetime(df_plot["timestamp"], errors="coerce", dayfirst=True).dt.floor("min")
-    df_plot["value"] = pd.to_numeric(df_plot["value"], errors="coerce")
-    df_plot = df_plot.dropna(subset=["timestamp", "value", "sensor"])
-
-    df_tbl = df_plot.copy()
-    df_tbl = df_tbl.set_index("timestamp")
-    df_tbl["timestamp_bin"] = df_tbl.index.floor(gran_rule)
-    df_tbl = df_tbl.reset_index(drop=False)
-
-    pv_tbl = (
-        df_tbl.pivot_table(index="timestamp_bin", columns="sensor", values="value", aggfunc="mean")
-        .sort_index()
-    )
-    pv_tbl = pv_tbl.reindex(ordered_sensors(pv_tbl.columns, sensor_positions), axis=1)
-
-    if len(pv_tbl) > int(max_rows):
-        idx = np.linspace(0, len(pv_tbl) - 1, int(max_rows), dtype=int)
-        pv_tbl = pv_tbl.iloc[idx]
-
-    ns = int(pv_tbl.shape[1])
-    usable_cm = 22.0
-    w = usable_cm / max(ns, 1)
-    w = max(0.55, min(0.90, w))
-    ts_w = 3.1
-    colspec = "|p{%.1fcm}|" % ts_w + ("p{%.2fcm}|" % w) * ns
-
-    rows = []
-    for ts, row in pv_tbl.iterrows():
-        vals = []
-        for c in pv_tbl.columns:
-            v = row[c]
-            vals.append(format_excel(v, display_decimals))
-        rows.append({"ts": ts.strftime("%d-%m-%Y %H:%M"), "vals": vals})
-
-    table_ctx = {
-        "var_label": ("Temperatura (°C)" if var_key == "temp_C" else "Humedad (%HR)"),
-        "granularity": gran,
-        "sensors": [str(c) for c in pv_tbl.columns],
-        "nsensors": ns,
-        "nrows": int(len(pv_tbl)),
-        "colspec": colspec,
-        "rows": rows,
-    }
-
-    with st.expander("Vista previa (primeras 20 filas)", expanded=False):
-        show_measurements(pv_tbl.head(20), display_decimals)
-
-    st.divider()
-
-    # ======================================================================
-    # Generar PDF (LaTeX)
-    # ======================================================================
-    if st.button("Generar PDF", key="btn_make_pdf"):
-        if not TEX_TEMPLATE_PATH.exists():
-            st.error(f"No encontré la plantilla LaTeX: {TEX_TEMPLATE_PATH}")
-            st.stop()
-
-        # Logo bytes
-        logo_bytes = None
-        if logo_upload is not None:
-            logo_bytes = logo_upload.getvalue()
-        else:
-            local_logo = APP_DIR / "report" / "safe_logo.png"
-            if local_logo.exists():
-                logo_bytes = local_logo.read_bytes()
-
-        if logo_bytes is None:
-            st.error("No hay logo SAFE. Sube el PNG o coloca report/safe_logo.png en tu proyecto.")
-            st.stop()
-
-        # Periodo
-        tmin = pd.to_datetime(df_long["timestamp"], errors="coerce", dayfirst=True).min()
-        tmax = pd.to_datetime(df_long["timestamp"], errors="coerce", dayfirst=True).max()
-        period = "N/D"
-        if pd.notna(tmin) and pd.notna(tmax):
-            period = f"{tmin.strftime('%d-%m-%Y %H:%M')} a {tmax.strftime('%d-%m-%Y %H:%M')}"
-
-        ctx = {
-            "title": titulo_reporte,
-            "subtitle": subtitulo_reporte,
-            "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "period": period,
-            "header": {
-                "test_name": nombre_prueba,
-                "application": aplicacion,
-                "doc_class": clase_doc,
-                "format_id": formato_id,
-                "code": codigo,
-                "date": fecha_txt,
-                "page": pagina_txt,
-                "replaces": sustituye_a,
-            },
-            "table": table_ctx,
-        }
-
-        tex_template = TEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-        tex = render_template(tex_template, ctx)
-
-        assets = {
-            "safe_logo.png": logo_bytes,
-            "timeseries.png": timeseries_bytes,
-            "heatmap.png": heatmap_bytes,
-        }
-
-        built = compile_latex(tex, assets)
-
-        if built.pdf_bytes is None:
-            st.error("No se pudo compilar el PDF. Descarga el .tex para inspeccionar/compilar fuera.")
-            st.download_button(
-                "Descargar report.tex",
-                data=built.tex.encode("utf-8"),
-                file_name="report.tex",
-                mime="text/plain",
-            )
-            st.text_area("Log de compilación", built.build_log, height=300)
-        else:
-            st.success("PDF generado.")
-            st.download_button(
-                "Descargar reporte.pdf",
-                data=built.pdf_bytes,
-                file_name="reporte.pdf",
-                mime="application/pdf",
-            )
-
-
-
-
-
-
-
-
-
-
-
-
+            with st.spinner("Preparando tablas, figuras y respaldo del proyecto…"):
+                data = build_excel_report(session_report, project_bytes=project_backup, **options)
+            st.session_state["_excel_export"] = {
+                "key": report_key, "data": data,
+                "name": f"informe_perfiles_termicos_{dt.datetime.now():%Y%m%d_%H%M%S}.xlsx",
+            }
+        except Exception as exc:
+            st.error(f"No se pudo generar el informe completo: {exc}")
+    exported = st.session_state.get("_excel_export")
+    if exported and exported["key"] == report_key:
+        st.success("Informe generado con los resultados actuales de la sesión.")
+        st.download_button("Descargar informe Excel (.xlsx)", exported["data"], exported["name"],
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           on_click="ignore", key="_excel_download")

@@ -15,8 +15,8 @@ python -m streamlit run app.py
 ```
 
 Abre la carpeta en VS Code y selecciona el intérprete del entorno `perfiles-termicos`.
-El PDF requiere además una distribución LaTeX con `pdflatex`; `pip` no la instala.
-`packages.txt` declara los paquetes Linux para el despliegue existente.
+El informe Excel usa openpyxl y Pillow, incluidos en las dependencias.
+No se necesita instalar LaTeX. `packages.txt` conserva las fuentes para el despliegue.
 
 ## Pestañas
 
@@ -24,7 +24,7 @@ El PDF requiere además una distribución LaTeX con `pdflatex`; `pip` no la inst
 2. Dashboard
 3. Estadísticos
 4. CONAGUA (SMN mensual)
-5. Reporte PDF
+5. Informe Excel
 
 ## Importación
 
@@ -104,7 +104,7 @@ cálculos de referencia.
 En la barra lateral, junto al estilo de las gráficas, se puede elegir Arial,
 Times New Roman o DejaVu Sans y un tamaño de 6 a 24 puntos. El valor inicial es
 Arial de 11 puntos. Se aplica a títulos, ejes, leyendas, barras de color y cifras
-de los heatmaps, en la vista previa, los PNG y las imágenes del PDF.
+de los heatmaps, en la vista previa, los PNG y las imágenes del informe Excel.
 
 Si Arial o Times New Roman no están instaladas, se usa Liberation Sans o
 Liberation Serif, respectivamente (con DejaVu como alternativa disponible).
@@ -114,11 +114,99 @@ el selector o confirmar el tamaño, conservando los datos y el filtro activo.
 ## Paletas independientes de los heatmaps
 
 La barra lateral tiene dos selectores independientes. Temperatura ofrece
-`coolwarm` (original), `RdBu_r` y `bwr`: siempre azul para los valores fríos,
+`perfil_relativo` (azul–neutro–rojo anterior), `perfil_suave` y `perfil_contraste`: siempre azul para los valores fríos,
 tono neutro en la media del perfil y rojo para los calientes. Humedad relativa
 ofrece `YlGnBu` (original), `GnBu` y `Blues`: gradientes de tonos claros para
 menor %HR y oscuros para mayor %HR. Las paletas térmicas no están disponibles
 para humedad, ni las de humedad para temperatura.
 
-La selección se aplica a Dataloggers, Dashboard, PNG e imágenes del PDF.
+La selección se aplica a Dataloggers, Dashboard, PNG e imágenes del informe Excel.
 Cambiar una paleta no cambia la de la otra variable, las lecturas ni los cálculos.
+
+
+## Guardar y recuperar una sesión
+
+La barra lateral incluye «Sesión y proyectos». Los archivos originales y los
+ajustes se guardan automáticamente en IndexedDB del mismo navegador y dirección
+de la app. Al recargar o reconectar, el perfil se reconstruye desde los originales.
+El estado del guardado aparece en la barra lateral; no se comparte con otros
+usuarios ni se guarda en el repositorio.
+
+«Descargar proyecto» genera un archivo `.ptproj` con los originales, sus huellas
+SHA-256 y los ajustes del perfil. «Abrir proyecto guardado» permite recuperarlo
+en otra sesión o equipo. Se conservan el periodo, las posiciones y códigos,
+los decimales, los límites, la tipografía, las paletas y las selecciones de sensores.
+«Vaciar perfil guardado» permite iniciar un perfil nuevo. Solo se conserva el
+último perfil por navegador y dirección de la app, con un límite de 64 MiB.
+
+El guardado local depende de que el navegador permita almacenamiento; limpiar
+los datos del sitio, el modo privado o cambiar de navegador puede eliminarlo.
+Descargar el proyecto proporciona una copia independiente. Los archivos de
+proyecto se leen como JSON y se comprueban antes de reemplazar el perfil activo.
+
+## Selección y estabilidad en Estadísticos
+
+El selector «Sensores incluidos en Estadísticos» es independiente del Dashboard.
+Las tablas, el resumen global y los CSV usan solo los sensores seleccionados;
+se conservan sus identificadores y posiciones físicas. Si se excluye la referencia,
+se debe asignar otra para volver a calcular diferencias frente al controlador.
+
+La referencia permanece visible para trazabilidad, pero queda excluida de los
+puntos más y menos estables, tanto temporales como espaciales, y de los máximos
+de fluctuación T y gradiente T de esa clasificación. Otro sensor que coincida
+realmente con la referencia sí puede tener diferencia cero y ser elegible.
+Se mantienen las fórmulas del Excel de referencia y los resultados complementarios
+sin dividir entre √3, diferenciando recorridos de contribuciones rectangulares.
+
+## Actualizar una carpeta existente desde este ZIP
+
+Detén Streamlit antes de copiar los archivos. Reemplaza el contenido de la carpeta
+del proyecto conservando su carpeta `.git` local; este ZIP no contiene historial Git.
+Después ejecuta desde esa carpeta:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m streamlit run .\app.py
+```
+
+Se necesita Streamlit 1.67 o posterior para el guardado en el navegador.
+
+## Informe Excel de la sesión
+
+La quinta pestaña reemplaza el informe PDF por un único archivo `.xlsx`.
+Indica un título y, opcionalmente, el equipo y las observaciones.
+Pulsa **Generar informe Excel** y después **Descargar informe Excel (.xlsx)**.
+
+El informe incluye un índice de hojas, el periodo y los ajustes del análisis,
+la identificación y posiciones de sensores, el diagnóstico de importación,
+los datos completos sin filtro y los analizados, los indicadores y resúmenes
+del Dashboard y todas las tablas de Estadísticos. Incluye las figuras actuales
+de Dataloggers y Dashboard, con sus títulos, tipografía, colores, límites,
+sombreado y decimales. Si se cargó CONAGUA, se incorporan el dataset completo
+(no solo las 30 filas de la vista previa), la selección, la climatología y su gráfica.
+
+Dashboard y Estadísticos conservan sus propias selecciones de sensores.
+Las tablas se capturan al calcularse en la interfaz; no se recalculan con otro
+criterio para el informe. Los resultados usan el mismo redondeo de Excel elegido
+en la app y las lecturas conservan la precisión original. Las figuras son PNG
+incrustados, no gráficos nativos de Excel. Las tablas contienen números y fechas
+editables que registran los resultados exportados; editar las celdas no recalcula
+otras tablas ni imágenes.
+
+El informe captura el estado actual, no todas las versiones previas de filtros
+o selecciones. Al modificar los datos o los ajustes se descarta la descarga
+anterior y se pide generar el informe de nuevo. Los datos no se recortan para
+ahorrar hojas: las tablas que excedan el límite de filas de Excel se dividen
+en hojas consecutivas.
+
+El `.xlsx` contiene además un respaldo interno con los archivos originales,
+sus huellas SHA-256, los ajustes y los datos CONAGUA cargados.
+**Abrir proyecto o informe** acepta `.ptproj` o un `.xlsx` generado por la app
+y recupera el análisis original. Modificar tablas en Excel no modifica ese
+respaldo; no es un mecanismo para reimportar mediciones editadas.
+La extracción comprueba la integridad antes de reemplazar la sesión activa.
+Si el respaldo supera los 64 MiB admitidos, la app avisa y permite descargar
+las tablas e imágenes sin la función de recuperación del proyecto.
+
+El Excel queda disponible fuera de Streamlit cuando el usuario lo descarga.
+El guardado automático del navegador y el respaldo `.ptproj` siguen disponibles.

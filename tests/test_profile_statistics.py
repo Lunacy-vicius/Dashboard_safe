@@ -124,7 +124,7 @@ class StatisticsTests(unittest.TestCase):
         self.assertAlmostEqual(first["Fluctuación T (°C)"], (first["Media (°C)"] - 14) / math.sqrt(3))
         metrics = equipment.set_index("Indicador")
         self.assertEqual(metrics.loc["Punto caliente", "Sensor"], "T2")
-        self.assertEqual(metrics.loc["Punto más estable (espacial)", "Sensor"], "T1")
+        self.assertEqual(metrics.loc["Punto más estable (espacial)", "Sensor"], "T2")
         self.assertEqual(metrics.loc["Media global", "Resultado (°C)"], 16)
         self.assertAlmostEqual(metrics.loc["Gradiente del sistema", "Resultado (°C)"], first["Media (°C)"] - 11)
 
@@ -140,3 +140,139 @@ class StatisticsTests(unittest.TestCase):
         self.assertTrue(pending["Gradiente T (°C)"].isna().all())
         self.assertTrue(pending["Fluctuación T (°C)"].notna().all())
         self.assertTrue(pd.isna(pending_equipment.set_index("Indicador").loc["Gradiente T máximo", "Resultado (°C)"]))
+
+
+class ReferenceExclusionTests(unittest.TestCase):
+    def test_reference_is_only_a_comparator_for_stability(self):
+        readings = pd.DataFrame([
+            {"timestamp": pd.Timestamp("2026-01-01") + pd.Timedelta(minutes=i),
+             "sensor": sensor, "value": value}
+            for sensor, values in {"R": [20., 20., 20.], "T1": [19., 20., 21.],
+                                   "T2": [22., 24., 26.]}.items()
+            for i, value in enumerate(values)
+        ])
+        summary = descriptive_statistics(readings, 0, 100)
+        complete, _, _ = align_temperatures(readings)
+        report, equipment = thermal_report(
+            summary.iloc[:-1], summary.iloc[-1], thermal_fluctuation(summary.iloc[:-1]),
+            reference_differences(complete, "R"), {"R": 1, "T1": 2, "T2": 3}, {}, reference="R",
+        )
+        report = report.set_index("Sensor")
+        equipment = equipment.set_index("Indicador")
+        self.assertEqual(report.loc["R", "Gradiente T (°C)"], 0)
+        for kind in ["temporal", "espacial"]:
+            self.assertEqual(equipment.loc[f"Punto más estable ({kind})", "Sensor"], "T1")
+            self.assertEqual(equipment.loc[f"Punto menos estable ({kind})", "Sensor"], "T2")
+        self.assertAlmostEqual(report.loc["T1", "Fluctuación T (°C)"], 1 / math.sqrt(3))
+        self.assertAlmostEqual(report.loc["T2", "Gradiente T (°C)"], 6 / math.sqrt(3))
+
+    def test_identical_nonreference_point_remains_eligible(self):
+        readings = pd.DataFrame({"sensor": ["R", "R", "T1", "T1"],
+                                 "timestamp": pd.to_datetime(["2026-01-01", "2026-01-02"] * 2),
+                                 "value": [20., 21., 20., 21.]})
+        summary = descriptive_statistics(readings, 0, 100)
+        complete, _, _ = align_temperatures(readings)
+        _, equipment = thermal_report(
+            summary.iloc[:-1], summary.iloc[-1], thermal_fluctuation(summary.iloc[:-1]),
+            reference_differences(complete, "R"), {"R": 1, "T1": 2}, {}, reference="R",
+        )
+        point = equipment.set_index("Indicador").loc["Punto más estable (espacial)"]
+        self.assertEqual(point["Sensor"], "T1")
+        self.assertEqual(point["Resultado (°C)"], 0)
+
+
+class SelectionInterfaceTests(unittest.TestCase):
+    def test_subset_controls_statistics_and_keeps_dashboard_independent(self):
+        from streamlit.testing.v1 import AppTest
+        script = '''
+import streamlit as st
+import pandas as pd
+from paginas.estadisticos import render
+readings = pd.DataFrame([
+    {"timestamp": pd.Timestamp("2026-01-01") + pd.Timedelta(minutes=i),
+     "sensor": f"T{sensor}", "variable": "temp_C", "value": 20.+sensor+i*sensor}
+    for sensor in range(1, 9) for i in range(3)
+])
+st.session_state["dash_sensors_sel"] = ["T7", "T8"]
+render(readings, 0., 100., 0., 100.)
+'''
+        app = AppTest.from_string(script).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value.iloc[-1]["N"], 24)
+        app.multiselect[0].set_value(["T1", "T2", "T3"]).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value["Sensor"].iloc[:-1].tolist(), ["T1", "T2", "T3"])
+        self.assertEqual(app.dataframe[0].value.iloc[-1]["N"], 9)
+        app.selectbox(key="stats_reference_sensor").set_value("T1").run()
+        table = app.dataframe[2].value.set_index("Indicador")
+        self.assertEqual(table.loc["Punto más estable (temporal)", "Sensor"], "T2")
+        self.assertEqual(table.loc["Punto más estable (espacial)", "Sensor"], "T2")
+        app.multiselect[0].set_value(["T2", "T3"]).run()
+        self.assertFalse(app.exception)
+        self.assertIsNone(app.selectbox(key="stats_reference_sensor").value)
+        self.assertEqual(app.session_state["dash_sensors_sel"], ["T7", "T8"])
+        app.multiselect[0].set_value([]).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.dataframe), 0)
+
+
+class ProjectBackupTests(unittest.TestCase):
+    def helpers(self):
+        import ast
+        import base64
+        import datetime as dt
+        import hashlib
+        import json
+        import numpy as np
+        from pathlib import Path
+        from types import SimpleNamespace
+        path = Path(__file__).resolve().parents[1] / 'app.py'
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        nodes = [node for node in tree.body if (
+            isinstance(node, ast.FunctionDef) and node.name.startswith('_project_') and
+            node.name not in {'_project_sidebar', '_project_component', '_project_open', '_project_clear'}
+        ) or (isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id in {'_PROJECT_KEYS', '_PROJECT_MAX_BYTES'}
+            for target in node.targets))]
+        namespace = dict(pd=pd, np=np, dt=dt, base64=base64, hashlib=hashlib, json=json,
+                         Path=Path, io=io, st=SimpleNamespace(session_state={}))
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), namespace)
+        return namespace
+
+    def test_backup_roundtrip_preserves_originals_filters_and_selections(self):
+        import base64
+        import hashlib
+        ns = self.helpers()
+        state = ns['st'].session_state
+        raw = b'SN\tDATE\tTIME\tT1-oC\n'
+        state.update({
+            '_project_sources': [{'name': 'huato.xls', 'data': base64.b64encode(raw).decode(),
+                                  'sha256': hashlib.sha256(raw).hexdigest()}],
+            'perfil_fechas': (pd.Timestamp('2026-01-01 10:00'), pd.Timestamp('2026-01-01 11:00')),
+            'stats_sensors_sel': ['T1', 'T2'], 'stats_reference_sensor': 'T1',
+            'sensor_positions': {'T1': 1, 'T2': 2}, 'rep_var_pair': ('temp_C', 'Temperatura'),
+            't_low': 17.0, 'chart_font_size': 11,
+        })
+        content = ns['_project_snapshot']()
+        state.clear()
+        ns['_project_restore'](content)
+        self.assertEqual(ns['_project_files']()[0].getvalue(), raw)
+        self.assertEqual(state['stats_sensors_sel'], ['T1', 'T2'])
+        self.assertEqual(state['stats_reference_sensor'], 'T1')
+        self.assertEqual(state['perfil_fechas'][0], pd.Timestamp('2026-01-01 10:00'))
+        self.assertEqual(state['rep_var_pair'], ('temp_C', 'Temperatura'))
+        self.assertEqual(state['profile_upload_set'], ((hashlib.sha256(raw).hexdigest(), 'huato.xls'),))
+
+    def test_damaged_project_does_not_replace_active_profile(self):
+        import base64
+        import json
+        ns = self.helpers()
+        state = ns['st'].session_state
+        state['t_low'] = 17.0
+        content = json.dumps({'format': 'perfiles-termicos', 'version': 1,
+                              'files': [{'name': 'huato.xls', 'data': base64.b64encode(b'bad').decode(),
+                                         'sha256': 'wrong'}], 'settings': {'t_low': 0.0}}).encode()
+        with self.assertRaisesRegex(ValueError, 'dañado'):
+            ns['_project_restore'](content)
+        self.assertEqual(state['t_low'], 17.0)
+        self.assertNotIn('_project_sources', state)

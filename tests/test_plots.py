@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from core.plots import heatmap_summary, plot_timeseries
+from core.plots import TEMPERATURE_PALETTE_COLORS, heatmap_summary, plot_timeseries
 
 
 class ProfileGraphTests(unittest.TestCase):
@@ -46,12 +46,16 @@ class ProfileGraphTests(unittest.TestCase):
             colors_by_profile.append([image.cmap(image.norm(value))[:3]
                                       for value in (30 + offset, 33.25 + offset, 36 + offset)])
         for palette in colors_by_profile:
-            np.testing.assert_allclose(palette, plt.get_cmap("coolwarm")([0.0, 0.5, 1.0])[:, :3])
+            from matplotlib.colors import to_rgb
+            expected = [to_rgb(color) for color in TEMPERATURE_PALETTE_COLORS["perfil_relativo"]]
+            np.testing.assert_allclose(palette, expected)
 
     def test_constant_profile_stays_neutral(self):
         summary = pd.DataFrame({"sensor": ["S1"], "min": [32.1], "max": [32.1], "mean": [32.1], "n": [10]})
         image = heatmap_summary(summary, "temp_C", None, None, "Prueba").axes[0].images[0]
-        np.testing.assert_allclose(image.cmap(image.norm(32.1))[:3], plt.get_cmap("coolwarm")(0.5)[:3])
+        from matplotlib.colors import to_rgb
+        np.testing.assert_allclose(image.cmap(image.norm(32.1))[:3],
+                                   to_rgb(TEMPERATURE_PALETTE_COLORS["perfil_relativo"][1]))
 
     def test_humidity_restores_original_sequential_palette(self):
         summary = pd.DataFrame({

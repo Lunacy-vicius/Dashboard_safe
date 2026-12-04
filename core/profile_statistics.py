@@ -67,12 +67,14 @@ def align_temperatures(
 
 def reference_differences(complete: pd.DataFrame, reference: str) -> pd.DataFrame:
     differences = complete.sub(complete[reference], axis=0).abs()
-    return pd.DataFrame({
+    result = pd.DataFrame({
         "Sensor": differences.columns,
         "Δ máximo frente a la referencia (°C)": differences.max().to_numpy(),
         "Fecha/hora del Δ máximo": differences.idxmax().to_numpy(),
         "u espacial rectangular (°C)": differences.max().to_numpy() / sqrt(3),
     })
+    result.attrs["reference_sensor"] = reference
+    return result
 
 
 def thermal_report(
@@ -82,6 +84,7 @@ def thermal_report(
     relative: pd.DataFrame | None,
     positions: dict[str, int],
     codes: dict[str, str],
+    *, reference: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build the per-sensor and equipment tables from the report workbook."""
     report = sensor_summary[["Sensor", "N", "S (N−1)", "Promedio", "Mínimo", "Máximo", "Rango", "Lecturas fuera"]].rename(
@@ -92,6 +95,10 @@ def thermal_report(
         },
     )
     sensor_ids = report["Sensor"]
+    if reference is None and relative is not None:
+        reference = relative.attrs.get("reference_sensor")
+    if reference is not None and reference not in set(sensor_ids):
+        raise ValueError("La referencia debe pertenecer a los sensores del reporte.")
     report.insert(0, "Posición", sensor_ids.map(positions).astype("Int64"))
     report.insert(2, "Termorregistrador", sensor_ids.map(lambda sensor: codes.get(sensor, sensor)))
     if relative is None:
@@ -111,6 +118,7 @@ def thermal_report(
         amplitude = report[source]
         report[target] = amplitude.mask(amplitude.abs() < 1e-10, 0) / sqrt(3)
 
+    stability_points = report.loc[report["Sensor"].ne(reference)]
     rows = []
     for title, column, maximum in (
         ("Punto caliente", "Media (°C)", True),
@@ -122,18 +130,19 @@ def thermal_report(
         ("Punto más estable (espacial)", "Gradiente T (°C)", False),
         ("Punto menos estable (espacial)", "Gradiente T (°C)", True),
     ):
-        values = report[column].dropna()
+        candidates = stability_points if "estable" in title else report
+        values = candidates[column].dropna()
         if values.empty:
             rows.append((title, float("nan"), None, None, None))
         else:
-            row = report.loc[values.idxmax() if maximum else values.idxmin()]
+            row = candidates.loc[values.idxmax() if maximum else values.idxmin()]
             rows.append((title, row[column], row["Posición"], row["Sensor"], row["Termorregistrador"]))
 
     for title, value in (
         ("Gradiente del sistema", report["Media (°C)"].max() - report["Media (°C)"].min()
          if len(report) > 1 else float("nan")),
-        ("Gradiente T máximo", report["Gradiente T (°C)"].max()),
-        ("Fluctuación T máxima", report["Fluctuación T (°C)"].max()),
+        ("Gradiente T máximo", stability_points["Gradiente T (°C)"].max()),
+        ("Fluctuación T máxima", stability_points["Fluctuación T (°C)"].max()),
         ("Media global", global_summary["Promedio"]),
         ("Desviación estándar poblacional", global_summary["σ (N)"]),
     ):
